@@ -44,6 +44,28 @@ const EXPECTATIONS = {
     mustPass: ["resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call", "protocol-revision"],
     detailContains: { "ui-extension-declared": "the initialize result's capabilities.extensions" },
   },
+  // GHSA-h9j8-vj8g-v3gg: inner iframe navigates away after ui/ready — must
+  // sever the relay and fail CSP, never forwarding post-escape tools/call.
+  "nav-escape": {
+    mustFail: ["csp", "tool-call"],
+    mustPass: ["resource-uri", "ui-initialize", "ui-ready", "protocol-revision"],
+    detailContains: { csp: "GHSA-h9j8-vj8g-v3gg" },
+  },
+  // Same-document history.pushState outside # hash must also sever the relay.
+  "history-escape": {
+    mustFail: ["csp", "tool-call"],
+    mustPass: ["resource-uri", "ui-initialize", "ui-ready", "protocol-revision"],
+    detailContains: { csp: "history.pushState" },
+  },
+  // ext-apps 2.1 WebMCP / view-tools capability + notifications/tools/list_changed.
+  "view-tools": {
+    mustFail: [],
+    mustPass: ["resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call", "protocol-revision"],
+    detailContains: {
+      "ui-initialize": "view tools capability declared",
+      "ui-ready": "1 view notifications/tools/list_changed",
+    },
+  },
 };
 
 // The same broken-server scenarios under the stateless 2026-07-28 revision
@@ -343,9 +365,9 @@ function assertHostReport(name, code, stdout, expect) {
   }
 }
 
-async function hostCase(name, { port, windowSec, clientArgs, expect }) {
+async function hostCase(name, { port, windowSec, clientArgs, hostArgs = [], expect }) {
   const host = spawnCollect([
-    "dist/cli.js", "host", "--port", String(port), "--json", "--window", String(windowSec),
+    "dist/cli.js", "host", "--port", String(port), "--json", "--window", String(windowSec), ...hostArgs,
   ]);
   try {
     await waitForServer(`http://localhost:${port}/mcp`);
@@ -496,6 +518,48 @@ await hostCase("host-list-only", {
     detailContains: { "protocol-revision": "negotiated 2026-07-28 via server/discover" },
   });
 }
+
+// Active CSP egress check: a host omitting Content-Security-Policy lets the
+// undeclared fetch reach /undeclared-egress and fails check 7 with connect-src.
+await hostCase("host-no-csp", {
+  port: 3317,
+  windowSec: 60,
+  clientArgs: ["test/fake-host.mjs", "http://localhost:3317/mcp", "--no-csp"],
+  expect: {
+    exit: 1,
+    verdicts: { ...ALL_PASS, "sandbox-origin-and-csp": "fail" },
+    counts: [6, 1, 0],
+    detailContains: { "sandbox-origin-and-csp": "connect-src" },
+  },
+});
+
+// Opt-in --probe-nav-escape: hardened dist/web/sandbox.js severs relay (8/8 pass);
+// pre-2.14.0 vulnerable proxy keeps relaying after_escape and fails check 8.
+await hostCase("host-nav-escape-hardened", {
+  port: 3318,
+  windowSec: 60,
+  hostArgs: ["--probe-nav-escape"],
+  clientArgs: ["test/fake-host.mjs", "http://localhost:3318/mcp"],
+  expect: {
+    exit: 0,
+    verdicts: { ...ALL_PASS, "nav-escape-blocked": "pass" },
+    counts: [8, 0, 0],
+    detailContains: { "nav-escape-blocked": "GHSA-h9j8-vj8g-v3gg mitigated" },
+  },
+});
+
+await hostCase("host-nav-escape-vulnerable", {
+  port: 3319,
+  windowSec: 60,
+  hostArgs: ["--probe-nav-escape"],
+  clientArgs: ["test/fake-host.mjs", "http://localhost:3319/mcp", "--vulnerable-relay"],
+  expect: {
+    exit: 1,
+    verdicts: { ...ALL_PASS, "nav-escape-blocked": "fail" },
+    counts: [7, 1, 0],
+    detailContains: { "nav-escape-blocked": "GHSA-h9j8-vj8g-v3gg" },
+  },
+});
 
 /**
  * --profile scenarios (checks 8-10, verdict, matrix). Fixtures live in

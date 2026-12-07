@@ -28,6 +28,7 @@ import {
   type CspProbeTarget,
   type ResourceCsp,
 } from "./csp.js";
+import { PROBE_RESOURCE_URI } from "./host-checks.js";
 import { isUnknownNamespaceError, UNKNOWN_NAMESPACE_CODE } from "./mcp/aggregator.js";
 import { callToolWithId } from "./mcp/connect.js";
 import type { ProfileDescriptor } from "./profiles/index.js";
@@ -448,8 +449,26 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
   // Check 12 provokes its own violations, and they are its evidence, not the
   // app's. Classified here so the log entry carries the answer and check 2's
   // verdict and evidence can never disagree about the same violation.
+  const declaredConnectOrigins = new Set(
+    (resourceCsp?.connectDomains ?? []).flatMap((d) => {
+      try {
+        return [new URL(d).origin];
+      } catch {
+        return [];
+      }
+    }),
+  );
   const isProbeViolation = (v: Record<string, unknown>): boolean => {
     const uri = String(v.blockedURI ?? "");
+    if (
+      state.resourceUri === PROBE_RESOURCE_URI &&
+      (uri.endsWith("/undeclared-egress") ||
+        (/^http:\/\/127\.0\.0\.1:\d+$/.test(uri) &&
+          String(v.violatedDirective ?? "").startsWith("connect-src") &&
+          !declaredConnectOrigins.has(uri)))
+    ) {
+      return true;
+    }
     if (isCspProbeUrl(uri)) return true;
     // CSP permits a cross-origin report truncated to the origin. Only while the
     // probe is in flight: matching the origin alone would swallow a real block
@@ -587,8 +606,25 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
         else state.htmlInjectedAt = entry.ts;
         break;
       case "ui-initialize":
-        if (!inst2) state.uiInitializeAt = entry.ts;
+        if (!inst2) {
+          state.uiInitializeAt = entry.ts;
+          const viewTools = (entry.data as { viewToolsCapability?: Record<string, unknown> } | undefined)
+            ?.viewToolsCapability;
+          if (viewTools) state.viewToolsCapability = viewTools;
+        }
         break;
+      case "view-tools-changed":
+        if (!inst2) state.viewToolChanges = (state.viewToolChanges ?? 0) + 1;
+        break;
+      case "inner-navigated": {
+        const d = (entry.data ?? {}) as { reason?: string; to?: string };
+        state.sandboxNavigation ??= {
+          reason: d.reason ?? "navigation",
+          ...(d.to ? { to: d.to } : {}),
+          at: entry.ts,
+        };
+        break;
+      }
       case "ui-initialize-response": {
         const err = entry.data as { code?: number; message?: string } | undefined;
         const rejection = err ? summarizeRpcError(err.code, err.message) : undefined;

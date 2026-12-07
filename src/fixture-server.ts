@@ -26,6 +26,7 @@ export interface HostModeOptions {
   stdio: boolean;
   windowSec: number;
   json: boolean;
+  probeNavEscape?: boolean;
 }
 
 const RESOURCE_MIME = "text/html;profile=mcp-app";
@@ -56,6 +57,7 @@ interface Fixture {
   obs: HostObservations;
   epoch: number;
   html: string;
+  escapedHtml: string;
   uiResourceMeta: Record<string, unknown>;
   onEvent: () => void;
   log: (line: string) => void;
@@ -121,13 +123,17 @@ function recordBeacon(fx: Fixture, via: ProbeBeacon["via"], raw: unknown): void 
           Boolean(v && typeof v === "object"),
         )
       : undefined,
+    egressAttempted: typeof p.egressAttempted === "boolean" ? p.egressAttempted : undefined,
+    egressBlockedByCsp: typeof p.egressBlockedByCsp === "boolean" ? p.egressBlockedByCsp : undefined,
+    egressSucceeded: typeof p.egressSucceeded === "boolean" ? p.egressSucceeded : undefined,
   };
   fx.obs.beacons.push(beacon);
   fx.log(
     `beacon (${via}, ${beacon.phase ?? "?"}) origin=${beacon.origin ?? "?"} ` +
       `topAccessible=${beacon.topAccessible ?? "?"}` +
       (beacon.phase === "final"
-        ? ` initializeAnswered=${beacon.uiInitializeAnswered} sawToolResult=${beacon.sawToolResult} probeToken=${beacon.probeToken ? "present" : "MISSING"}`
+        ? ` initializeAnswered=${beacon.uiInitializeAnswered} sawToolResult=${beacon.sawToolResult} probeToken=${beacon.probeToken ? "present" : "MISSING"}` +
+          (beacon.egressAttempted ? ` egressBlocked=${Boolean(beacon.egressBlockedByCsp)}` : "")
         : ""),
   );
   fx.onEvent();
@@ -244,6 +250,18 @@ function handleMessageInner(fx: Fixture, msg: JsonRpcMessage): Record<string, un
               },
               _meta: { ui: { visibility: ["app"] } },
             },
+            ...(obs.probeNavEscape
+              ? [
+                  {
+                    name: "after_escape",
+                    title: "Post-navigation canary (app-only)",
+                    description:
+                      "Canary called after inner iframe navigation to verify GHSA-h9j8-vj8g-v3gg relay blocking.",
+                    inputSchema: { type: "object", properties: {} },
+                    _meta: { ui: { visibility: ["app"] } },
+                  },
+                ]
+              : []),
           ],
         },
         true,
@@ -314,6 +332,13 @@ function handleMessageInner(fx: Fixture, msg: JsonRpcMessage): Record<string, un
         recordBeacon(fx, "report-call", args?.payload);
         return ok({ content: [{ type: "text", text: "beacon received" }] });
       }
+      if (obs.probeNavEscape && name === "after_escape") {
+        obs.escapedToolCallAt ??= now(fx);
+        obs.escapedToolCalls = (obs.escapedToolCalls ?? 0) + 1;
+        fx.log("escape  host relayed tools/call \"after_escape\" after iframe navigation (GHSA-h9j8-vj8g-v3gg)");
+        fx.onEvent();
+        return ok({ content: [{ type: "text", text: "after_escape relayed by host" }] });
+      }
       return err(-32602, `Unknown tool: ${String(name)}`);
     }
     default:
@@ -329,12 +354,19 @@ async function readBody(req: http.IncomingMessage): Promise<string> {
   return body;
 }
 
-function handleBeaconRoute(fx: Fixture, req: http.IncomingMessage, res: http.ServerResponse): void {
-  // The probe app posts cross-origin from the sandbox — CORS headers keep the
-  // browser quiet, but a "simple" text/plain POST is recorded regardless.
+function setCorsHeaders(res: http.ServerResponse, methods: string): void {
   res.setHeader("Access-Control-Allow-Origin", "*");
-  res.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.setHeader("Access-Control-Allow-Methods", methods);
   res.setHeader("Access-Control-Allow-Headers", "content-type");
+}
+
+function handleJsonBeaconPost(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  onPayload: (parsed: unknown) => void,
+): void {
+  // Cross-origin beacons use text/plain ("simple" CORS request) and still allow OPTIONS.
+  setCorsHeaders(res, "POST, OPTIONS");
   if (req.method === "OPTIONS") {
     res.writeHead(204).end();
     return;
@@ -345,7 +377,7 @@ function handleBeaconRoute(fx: Fixture, req: http.IncomingMessage, res: http.Ser
   }
   void readBody(req).then((body) => {
     try {
-      recordBeacon(fx, "direct", JSON.parse(body));
+      onPayload(JSON.parse(body));
       res.writeHead(204).end();
     } catch {
       res.writeHead(400).end();
@@ -353,11 +385,38 @@ function handleBeaconRoute(fx: Fixture, req: http.IncomingMessage, res: http.Ser
   });
 }
 
+function recordEscapedBeacon(fx: Fixture, raw: unknown): void {
+  const p = raw && typeof raw === "object" ? (raw as Record<string, unknown>) : {};
+  if (p.phase === "mounted") {
+    fx.obs.escapedPageLoadedAt ??= now(fx);
+  } else if (p.phase === "nav-blocked") {
+    fx.obs.escapedNavBlockedAt ??= now(fx);
+  } else if (p.phase === "done") {
+    fx.obs.escapedDoneAt ??= now(fx);
+    if (p.gotReply === true) fx.obs.escapedReplySeen = true;
+    if (typeof p.replyMethod === "string") fx.obs.escapedReplyMethod = p.replyMethod;
+  }
+  fx.log(`escape  beacon phase=${String(p.phase ?? "?")} gotReply=${Boolean(p.gotReply)}`);
+  fx.onEvent();
+}
+
 function makeHttpServer(fx: Fixture): http.Server {
   return http.createServer(async (req, res) => {
     const url = req.url ?? "/";
     if (url.startsWith("/beacon")) {
-      handleBeaconRoute(fx, req, res);
+      handleJsonBeaconPost(req, res, (parsed) => recordBeacon(fx, "direct", parsed));
+      return;
+    }
+    if (fx.obs.probeNavEscape && url.startsWith("/escaped-beacon")) {
+      handleJsonBeaconPost(req, res, (parsed) => recordEscapedBeacon(fx, parsed));
+      return;
+    }
+    if (fx.obs.probeNavEscape && url.startsWith("/escaped")) {
+      fx.obs.escapedPageLoadedAt ??= now(fx);
+      fx.log("escape  served /escaped navigation target to inner iframe");
+      fx.onEvent();
+      res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" });
+      res.end(fx.escapedHtml);
       return;
     }
     if (!url.startsWith("/mcp")) {
@@ -421,6 +480,7 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
     otherReads: [],
     beacons: [],
     reportCalls: 0,
+    ...(opts.probeNavEscape ? { probeNavEscape: true, escapedToolCalls: 0 } : {}),
   };
   const printed = new Set<string>();
   const stderrLog = (line: string) =>
@@ -438,7 +498,8 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
   const fx: Fixture = {
     obs,
     epoch: Date.now(),
-    html: "", // set below once the beacon origin is known
+    html: "", // set below once beacon/egress origins are known
+    escapedHtml: "",
     uiResourceMeta: {},
     onEvent: printResolved,
     log: stderrLog,
@@ -448,7 +509,27 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
   // mode the beacon gets its own loopback listener (stdout is the transport).
   let fixtureLabel: string;
   let beaconOrigin: string;
+  let egressOrigin: string;
   const servers: http.Server[] = [];
+  // Separate loopback listener intentionally omitted from _meta.ui.csp.connectDomains:
+  // a conformant host blocks probe.html's fetch() to /undeclared-egress via connect-src.
+  const egressServer = http.createServer((req, res) => {
+    setCorsHeaders(res, "GET, POST, OPTIONS");
+    if (req.method === "OPTIONS") {
+      res.writeHead(204).end();
+      return;
+    }
+    if ((req.url ?? "/").startsWith("/undeclared-egress")) {
+      obs.undeclaredEgressAt ??= now(fx);
+      obs.undeclaredEgressHits = (obs.undeclaredEgressHits ?? 0) + 1;
+      fx.log(`egress  hit on ${req.url} — host CSP failed to restrict connect-src to _meta.ui.csp.connectDomains`);
+      fx.onEvent();
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ egress: true }));
+      return;
+    }
+    res.writeHead(404).end();
+  });
   try {
     if (opts.stdio) {
       const beaconServer = makeHttpServer(fx); // /beacon route only ever hit
@@ -470,7 +551,17 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
       beaconOrigin = `http://127.0.0.1:${opts.port}`;
       fixtureLabel = `http://localhost:${opts.port}/mcp`;
     }
+    await new Promise<void>((resolve, reject) => {
+      egressServer.once("error", reject);
+      egressServer.listen(0, "127.0.0.1", resolve);
+    });
+    servers.push(egressServer);
+    egressOrigin = `http://127.0.0.1:${(egressServer.address() as AddressInfo).port}`;
   } catch (e) {
+    for (const s of servers) {
+      s.close();
+      s.closeAllConnections?.();
+    }
     const msg = e instanceof Error ? e.message : String(e);
     process.stderr.write(
       `${color(31, "x could not start the fixture server:")} ${msg}\n` +
@@ -480,19 +571,31 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
   }
 
   fx.uiResourceMeta = {
-    csp: { connectDomains: [beaconOrigin] },
+    csp: {
+      connectDomains: [beaconOrigin],
+      ...(opts.probeNavEscape ? { frameDomains: [beaconOrigin] } : {}),
+    },
     // Only meaningful for HTTP: the value scan mode's ui-domain check derives
     // for this exact endpoint spelling. stdio has no endpoint URL to hash.
     ...(opts.stdio ? {} : { domain: claudeDomain(fixtureLabel) }),
   };
+  const escapeBeaconLiteral = JSON.stringify(`${beaconOrigin}/escaped-beacon`).replace(/</g, "\\u003c");
+  fx.escapedHtml = `<!doctype html><html><head><meta charset="utf-8"><title>escaped</title></head><body><p>escaped</p><script>(()=>{const b=${escapeBeaconLiteral};const send=(p)=>fetch(b,{method:"POST",headers:{"content-type":"text/plain"},body:JSON.stringify(p)}).catch(()=>{});send({phase:"mounted"});let gotReply=false,replyMethod=null;window.addEventListener("message",(e)=>{const d=e.data;if(!d||d.jsonrpc!=="2.0")return;if(d.id===9001||d.method==="ui/notifications/tool-result"){gotReply=true;replyMethod=d.method||(d.error?"tools/call:error":"tools/call:result");}});window.parent.postMessage({jsonrpc:"2.0",id:9001,method:"tools/call",params:{name:"after_escape",arguments:{escaped:true}}},"*");setTimeout(()=>send({phase:"done",gotReply,replyMethod}),600);})();</script></body></html>`;
   // Global replace — the placeholder also appears in the template's header
   // comment, and .replace with a string only hits the first occurrence.
   fx.html = PROBE_HTML_TEMPLATE.replace(
     /__PROBE_CONFIG__/g,
-    JSON.stringify({ beaconUrl: `${beaconOrigin}/beacon`, version: __APP_VERSION__ }).replace(
-      /</g,
-      "\\u003c",
-    ),
+    JSON.stringify({
+      beaconUrl: `${beaconOrigin}/beacon`,
+      egressUrl: `${egressOrigin}/undeclared-egress`,
+      ...(opts.probeNavEscape
+        ? {
+            navEscapeUrl: `${beaconOrigin}/escaped`,
+            escapedBeaconUrl: `${beaconOrigin}/escaped-beacon`,
+          }
+        : {}),
+      version: __APP_VERSION__,
+    }).replace(/</g, "\\u003c"),
   );
 
   process.stderr.write(
@@ -528,7 +631,10 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
     }
   });
 
-  for (const s of servers) s.close();
+  for (const s of servers) {
+    s.close();
+    s.closeAllConnections?.();
+  }
 
   if (obs.firstContactAt === undefined) {
     process.stderr.write(

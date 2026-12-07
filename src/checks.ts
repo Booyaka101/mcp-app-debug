@@ -41,6 +41,11 @@ export function evaluateChecks(state: HarnessState, profile?: ProfileDescriptor)
       detail = "skipped evaluation — no UI resource was fetched (see resource-uri)";
     } else if (state.metaCspIssue) {
       detail = state.metaCspIssue;
+    } else if (state.sandboxNavigation) {
+      detail =
+        `inner sandbox iframe navigated away from its initial document (${state.sandboxNavigation.reason}` +
+        `${state.sandboxNavigation.to ? ` → ${state.sandboxNavigation.to}` : ""}) — ` +
+        "bridge relay severed (GHSA-h9j8-vj8g-v3gg)";
     } else if (state.cspViolations.length > 0) {
       const first = state.cspViolations[0];
       detail =
@@ -123,9 +128,12 @@ export function evaluateChecks(state: HarnessState, profile?: ProfileDescriptor)
     } else {
       ms = state.uiInitializeRespondedAt - state.htmlInjectedAt;
       pass = ms <= UI_INITIALIZE_DEADLINE_MS;
+      const viewToolsNote = state.viewToolsCapability
+        ? `; view tools capability declared (${JSON.stringify(state.viewToolsCapability)})`
+        : "";
       detail = pass
-        ? `handshake completed in ${ms} ms`
-        : `handshake took ${ms} ms (deadline ${UI_INITIALIZE_DEADLINE_MS} ms)`;
+        ? `handshake completed in ${ms} ms${viewToolsNote}`
+        : `handshake took ${ms} ms (deadline ${UI_INITIALIZE_DEADLINE_MS} ms)${viewToolsNote}`;
     }
     checks.push({ id: "ui-initialize", title: "ui/initialize handshake", pass, detail, ms });
   }
@@ -144,9 +152,12 @@ export function evaluateChecks(state: HarnessState, profile?: ProfileDescriptor)
     } else {
       ms = state.uiReadyAt - state.htmlInjectedAt;
       pass = ms <= UI_READY_DEADLINE_MS;
+      const viewChangesNote = state.viewToolChanges
+        ? `; ${state.viewToolChanges} view notifications/tools/list_changed`
+        : "";
       detail = pass
-        ? `app signaled ready in ${ms} ms`
-        : `app signaled ready after ${ms} ms (deadline ${UI_READY_DEADLINE_MS} ms)`;
+        ? `app signaled ready in ${ms} ms${viewChangesNote}`
+        : `app signaled ready after ${ms} ms (deadline ${UI_READY_DEADLINE_MS} ms)${viewChangesNote}`;
     }
     checks.push({ id: "ui-ready", title: "ui/ready notification", pass, detail, ms });
   }
