@@ -83,6 +83,10 @@ Results — server http://localhost:3001/mcp, tool get-time, mode trusted
    `_meta.ui.csp` (same policy construction as the official basic-host); any
    `securitypolicyviolation` fired while your app renders fails this check, as
    does a `frame-ancestors` directive in your HTML that would block embedding.
+   In addition, `sandbox-page` enforces a GHSA-h9j8-vj8g-v3gg frame-navigation
+   guard: if the inner app frame navigates away from its initial document (via
+   `location` or non-hash `history.pushState`/`replaceState`), the bridge relay
+   is severed in both directions and this check fails.
 3. **`_meta.ui.domain` origin** — if your resource declares a domain, it must
    match the origin the host derives from your endpoint
    (`sha256(<endpoint URL>)[:32] + ".claudemcpcontent.com"` on Claude). Getting
@@ -96,9 +100,11 @@ Results — server http://localhost:3001/mcp, tool get-time, mode trusted
    naming the rejected field: `appInfo` and `appCapabilities` are both required
    in the params, and an app that fires `ui/notifications/initialized` without
    awaiting the reply runs on through a rejection, so checks 5 and 6 can still
-   look healthy while a real client has no connected app.
+   look healthy while a real client has no connected app. When the View declares
+   `appCapabilities.tools` (WebMCP / view-side tools), it is surfaced here.
 5. **ui/ready notification** — `ui/notifications/initialized` (the "ui/ready"
-   signal) arrives within 5 s.
+   signal) arrives within 5 s, along with a count of any View
+   `notifications/tools/list_changed` events observed.
 6. **app-initiated tools/call** — at least one `tools/call` *initiated by your
    app* returned a non-error result. After the handshake the harness simulates
    the LLM flow (`tool-input` → server call → `tool-result`) and then clicks
@@ -568,7 +574,15 @@ the wire into 7 checks, each **PASS / FAIL / INCONCLUSIVE — never a guess**:
    it fails and the direct beacon brought no data either, those two report
    INCONCLUSIVE, never FAIL.
 7. **sandbox-origin-and-csp** — the app runs on a distinct sandbox origin
-   (`window.top` unreachable) and no `securitypolicyviolation` fired.
+   (`window.top` unreachable), no unexpected `securitypolicyviolation` fired,
+   and an active fetch to a separate loopback listener omitted from
+   `_meta.ui.csp.connectDomains` (`/undeclared-egress`) is blocked by `connect-src`.
+
+With `--probe-nav-escape` on `mcp-app-debug host`, an optional eighth check
+(`nav-escape-blocked`) tests post-navigation bridge isolation (GHSA-h9j8-vj8g-v3gg):
+after `report`, the probe frame declares `frameDomains: [beaconOrigin]` and
+navigates to `/escaped`, which attempts a `tools/call` (`after_escape`). Hosts
+that sever the relay after frame navigation pass; hosts that keep relaying fail.
 
 The log also calls out one thing that is not a check, because it is a trap
 rather than a defect: when the `MCP-Protocol-Version` HTTP header and the
@@ -701,7 +715,7 @@ everything else looks healthy.
 
 > Honesty note: the `deploymentMode: '3p'` setting circulating in some issue
 > threads **does not exist** in `@modelcontextprotocol/ext-apps` (verified
-> against v1.7.4, including the generated protocol schema). `--mode 3p` is
+> against v2.1.0, including the generated protocol schema). `--mode 3p` is
 > accepted as an alias of `strict` and says so in the output.
 
 ## All options
@@ -732,18 +746,18 @@ everything else looks healthy.
 
 ## Test fixtures
 
-`test/broken-server.mjs` ships 9 scenarios (`ok`, `bad-uri`, `bad-mime`,
-`no-ready`, `slow-init`, `tool-error`, `csp-meta`, `ext-img`, `bad-domain`)
+`test/broken-server.mjs` ships 14 scenarios (`ok`, `bad-uri`, `bad-mime`,
+`no-ready`, `slow-init`, `bad-init-params`, `tool-error`, `csp-meta`, `ext-img`,
+`bad-domain`, `no-ui-extension`, `nav-escape`, `history-escape`, `view-tools`)
 reproducing the common silent-failure modes, servable over HTTP or stdio
 (`--stdio`), with optional auth (`AUTH_TOKEN=x` demands a Bearer token).
-With `--stateless` it serves the 2026-07-28 revision instead — a hand-rolled
-stateless server implementing `server/discover`, rejecting `initialize` and
-stamping `resultType`/`ttlMs`/`cacheScope` — including two revision-specific
-scenarios, `discover-missing` and `no-ui-extension`. For host mode,
-`test/fake-host.mjs` is a minimal conformant host (Playwright + the same
-double-iframe sandbox files the package ships) with `--drop` (the
-pydantic-ai#6613 shape: no `capabilities.extensions`, tool-result `_meta`
-stripped) and `--list-only` modes.
+With `--stateless` it serves the 2026-07-28 revision instead, including
+`discover-missing` and `no-ui-extension`. For host mode, `test/fake-host.mjs` is
+a minimal conformant host (Playwright + the same double-iframe sandbox files
+the package ships) with `--drop` (the pydantic-ai#6613 shape: no
+`capabilities.extensions`, tool-result `_meta` stripped), `--reject-init`,
+`--no-csp`, `--vulnerable-relay` (GHSA-h9j8-vj8g-v3gg proxy without load
+guard), and `--list-only` modes.
 
 For profile and aggregator mode, `test/profile-server.mjs` ships fourteen
 scenarios (HTTP or `--stdio`): `weather` (an argument-sensitive tool, so
@@ -781,15 +795,16 @@ user acts on, so they are tested rather than left unexecuted.
 
 `npm test` asserts every scenario trips exactly the right checks on its
 revision (the shared scenarios trip identical check ids on both), plus
-strict-mode, stdio (both revisions), forced-`--protocol`, seven host-mode cases,
+strict-mode, stdio (both revisions), forced-`--protocol`, ten host-mode cases,
 twenty profile cases — a `--profile all` matrix snapshot, both honest SKIPs,
 profile-over-stdio, per-profile artifact suffixing, and seven check-12 cases
 covering a reachable declaration, the same one blocked under `claude-web`, a
 wildcard, a path prefix, a same-origin asset the app really loads (run under
 both profiles, so the probe is proven not to contaminate check 2) and a
-declaration no browser can match, which fails under `spec` and blames the app
-— and nine aggregator cases. It prints 59 `ok` lines: 58 scenario assertions plus one for the 72 unit
-assertions in `test/checks-unit.ts`. All green in CI on Linux and Windows.
+declaration no browser can match, which fails under `spec` and blames the app,
+and nine aggregator cases. It prints 65 `ok` lines: 64 scenario assertions plus
+one for the 86 unit assertions in `test/checks-unit.ts`. All green in CI on
+Linux and Windows.
 
 ## Architecture
 
@@ -826,7 +841,7 @@ npm install
 npm run build        # esbuild: node CLI bundle + 2 browser bundles
 npm run typecheck    # tsc, types only
 node dist/cli.js <server-url>
-npm test             # 58 scenario + 72 unit assertions, all must pass
+npm test             # 64 scenario + 86 unit assertions, all must pass
 ```
 
 A handy live target is the official example server:
