@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.10.1 (2026-12-07)
+
+Patch release following PR #45 so npm `latest` ships the reviewed `main` build (`d4eebd3`) with current dependencies, cast-free `ToolSchema` alignment, and all post-review fixes (`0.10.0` was tagged earlier from `f366361`).
+
+### Fixed & Changed
+
+- Integrated updated `@modelcontextprotocol/client` (`^2.4.0`), `@modelcontextprotocol/core` (`^2.3.1`), `@modelcontextprotocol/sdk` (`^1.32.2`), `playwright` (`^1.65.0`), `zod` (`^4.6.7`), and `typescript` (`^7.0.2`) cleanly with cast-free `ToolSchema` validation (`Tool` in `src/types.ts` and `src/web/host-page.ts`).
+- Added `canRelay()` helper and `History.prototype` `pushState`/`replaceState` coverage in `src/web/sandbox-page.ts`, pre-navigation iframe registration and shared `deliverInitialToolCall()` in `src/web/host-page.ts`, normalized `declaredConnectOrigins` matching and instance #2 escape tracking in `src/host.ts`, safe `egressServer` startup cleanup and `closeAllConnections()` teardown in `src/fixture-server.ts`, and a 1500ms `AbortController` fetch guard in `src/app/probe.html`.
+
 ## 0.10.0 (2026-12-07)
 
 ### Upgraded
