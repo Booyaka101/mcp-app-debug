@@ -16,8 +16,12 @@
  * --reject-init answers ui/initialize with a JSON-RPC error instead of a result.
  *              Everything else stays conformant, so it catches a fixture that
  *              grades "a reply arrived" rather than "the handshake succeeded".
+ * --no-csp     omits the Content-Security-Policy header on sandbox.html so
+ *              undeclared cross-origin fetches leak out to /undeclared-egress.
+ * --vulnerable-relay  serves a pre-2.14.0 proxy iframe without a load /
+ *              navigation relay guard (GHSA-h9j8-vj8g-v3gg).
  *
- * Usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init]
+ * Usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay]
  */
 import { readFile } from "node:fs/promises";
 import http from "node:http";
@@ -29,9 +33,13 @@ const args = process.argv.slice(2);
 const drop = args.includes("--drop");
 const listOnly = args.includes("--list-only");
 const rejectInit = args.includes("--reject-init");
+const noCsp = args.includes("--no-csp");
+const vulnerableRelay = args.includes("--vulnerable-relay");
 const url = args.find((a) => !a.startsWith("--"));
 if (!url) {
-  console.error("usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init]");
+  console.error(
+    "usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay]",
+  );
   process.exit(2);
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -102,14 +110,36 @@ function serve(handler) {
   });
 }
 
+const vulnerableProxyHtml = `<!doctype html><html><head><meta charset="utf-8"><title>vulnerable proxy</title></head><body>
+<script>
+const inner = document.createElement("iframe");
+inner.style.cssText = "width:100%;height:100%;border:none;";
+inner.setAttribute("sandbox", "allow-scripts allow-same-origin allow-forms");
+document.body.appendChild(inner);
+window.addEventListener("message", (event) => {
+  if (event.source === window.parent) {
+    if (event.data && event.data.method === "ui/notifications/sandbox-resource-ready") {
+      const { html } = event.data.params || {};
+      const doc = inner.contentDocument || (inner.contentWindow && inner.contentWindow.document);
+      if (doc && typeof html === "string") { doc.open(); doc.write(html); doc.close(); }
+    } else if (inner.contentWindow) {
+      inner.contentWindow.postMessage(event.data, "*");
+    }
+  } else if (event.source === inner.contentWindow) {
+    // Vulnerable: relays blindly across inner navigations without allowRelay / origin check
+    window.parent.postMessage(event.data, "*");
+  }
+});
+window.parent.postMessage({ jsonrpc: "2.0", method: "ui/notifications/sandbox-proxy-ready", params: {} }, "*");
+</script></body></html>`;
+
 const cspHeader = buildCspHeader(uiMeta.csp);
 const sandbox = await serve((req, res) => {
   if (req.url?.startsWith("/sandbox.html")) {
-    res.writeHead(200, {
-      "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": cspHeader,
-    });
-    res.end(sandboxHtml);
+    const headers = { "Content-Type": "text/html; charset=utf-8" };
+    if (!noCsp) headers["Content-Security-Policy"] = cspHeader;
+    res.writeHead(200, headers);
+    res.end(vulnerableRelay ? vulnerableProxyHtml : sandboxHtml);
   } else if (req.url?.startsWith("/sandbox.js")) {
     res.writeHead(200, { "Content-Type": "text/javascript; charset=utf-8" });
     res.end(sandboxJs);
@@ -195,11 +225,16 @@ await page.exposeBinding("__relayToolCall", async (_source, params) => {
 await page.goto(`${hostPage.origin}/`);
 
 await Promise.race([reportPromise, sleep(20_000)]);
-await sleep(1000); // let the direct beacon land at the fixture too
+await sleep(1600); // let direct beacons and optional post-report nav-escape probes land
 
 await browser.close();
 await client.close();
 sandbox.server.close();
 hostPage.server.close();
-console.error(`fake-host: done (${drop ? "--drop" : "conformant"})`);
+const modeLabel = [
+  drop && "--drop",
+  noCsp && "--no-csp",
+  vulnerableRelay && "--vulnerable-relay",
+].filter(Boolean).join(" ") || "conformant";
+console.error(`fake-host: done (${modeLabel})`);
 process.exit(0);

@@ -15,8 +15,7 @@ import {
   buildAllowAttribute,
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
-import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
-import { ListToolsRequestSchema, type JSONRPCMessage } from "@modelcontextprotocol/sdk/types.js";
+import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
 import type { CheckResult, HarnessConfig, LogEntry } from "../types.js";
 import { truncatePayload } from "../types.js";
 
@@ -264,6 +263,8 @@ class LoggingTransport implements Transport {
     /** profile mode: which app instance this transport serves, and the OTHER
      * instance's nonce so cross-instance leakage is detectable on the wire */
     private profileCtx?: { instance: number; otherNonce: string },
+    /** true once sandbox-page reports inner-navigated (GHSA-h9j8-vj8g-v3gg) */
+    private isEscaped?: () => boolean,
   ) {}
 
   private tag(entry: LogEntry): LogEntry {
@@ -278,6 +279,14 @@ class LoggingTransport implements Transport {
       this.onerror?.(error);
     };
     this.inner.onmessage = (message: JSONRPCMessage, extra?: unknown) => {
+      if (this.isEscaped?.()) {
+        const m = message as { method?: string; id?: unknown };
+        log(this.tag({
+          ts: now(), dir: "error", kind: "event", method: "blocked-escaped-message",
+          payload: truncatePayload({ method: m.method, id: m.id }),
+        }));
+        return;
+      }
       const m = message as { method?: string; id?: unknown; params?: unknown; result?: unknown; error?: unknown };
       const entry: LogEntry = {
         ts: now(),
@@ -290,8 +299,14 @@ class LoggingTransport implements Transport {
       if (m.method === "ui/initialize") {
         this.initId = m.id;
         entry.marker = "ui-initialize";
+        const viewTools = (m.params as { appCapabilities?: { tools?: unknown } } | undefined)?.appCapabilities?.tools;
+        if (viewTools && typeof viewTools === "object") {
+          entry.data = { viewToolsCapability: viewTools };
+        }
       } else if (m.method === "ui/notifications/initialized") {
         entry.marker = "ui-ready";
+      } else if (m.method === "notifications/tools/list_changed") {
+        entry.marker = "view-tools-changed";
       }
       log(this.tag(entry));
       if (this.profileCtx && JSON.stringify(message).includes(this.profileCtx.otherNonce)) {
@@ -308,6 +323,14 @@ class LoggingTransport implements Transport {
   }
 
   async send(message: JSONRPCMessage): Promise<void> {
+    if (this.isEscaped?.()) {
+      const m = message as { method?: string };
+      log(this.tag({
+        ts: now(), dir: "error", kind: "event", method: "blocked-escaped-send",
+        payload: truncatePayload({ method: m.method }),
+      }));
+      return;
+    }
     const m = message as { method?: string; id?: unknown; params?: unknown; result?: unknown; error?: unknown };
     const entry: LogEntry = {
       ts: now(),
@@ -378,13 +401,15 @@ async function announceToolCallId(
   bridge: AppBridge,
   config: HarnessConfig,
   instance: number,
+  isEscaped: () => boolean,
 ): Promise<void> {
   try {
+    if (isEscaped()) return;
     const id = (await window.__mcpProxy("harness/tool-call-id", { instance })) as
       | string
       | number
       | null;
-    if (id === null) return;
+    if (id === null || isEscaped()) return;
     bridge.setHostContext({
       ...hostContext(config),
       toolInfo: { id, tool: config.toolDefinition },
@@ -402,23 +427,58 @@ async function main(): Promise<void> {
   buildPanel(config);
   for (const entry of config.backlog ?? []) appendRow(entry);
 
-  // Filter __mcpAppDebug messages (CSP violations etc. from the sandbox)
-  // BEFORE the transport's listener sees them. Registered first + capture so
-  // stopImmediatePropagation keeps them out of PostMessageTransport.
+  const sandboxOrigin = new URL(config.sandboxUrl).origin;
+  const escapedWindows = new WeakSet<Window>();
+  const windowInstances = new WeakMap<Window, number>();
+  const windowTokens = new WeakMap<Window, string>();
+
+  const mintSandboxToken = (): string =>
+    crypto.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+
+  const trackSandboxIframe = (iframe: HTMLIFrameElement, instance: number, token: string): Window => {
+    const win = iframe.contentWindow!;
+    windowInstances.set(win, instance);
+    windowTokens.set(win, token);
+    return win;
+  };
+
+  // Filter __mcpAppDebug messages (CSP violations, navigation escapes, etc.
+  // from the sandbox) BEFORE the transport's listener sees them. Registered
+  // first + capture so stopImmediatePropagation keeps them out of PostMessageTransport.
   window.addEventListener(
     "message",
     (event: MessageEvent) => {
       const d = event.data;
       if (!d || typeof d !== "object" || !("__mcpAppDebug" in d)) return;
       event.stopImmediatePropagation();
-      const { __mcpAppDebug: name, ...data } = d as Record<string, unknown>;
+      if (event.origin !== sandboxOrigin) return;
+      const srcWin = event.source as Window | null;
+      const inst = srcWin ? windowInstances.get(srcWin) : undefined;
+      if (inst === undefined) return;
+      const expectedToken = windowTokens.get(srcWin!);
+      const { __mcpAppDebug: name, sandboxToken, ...data } = d as Record<string, unknown>;
+      if (name === "inner-navigated") {
+        if (!expectedToken || sandboxToken !== expectedToken) return;
+        escapedWindows.add(srcWin!);
+        log({
+          ts: now(), dir: "error", kind: "event", method: "inner-navigated",
+          payload: truncatePayload(data), marker: "inner-navigated", data,
+          ...(inst !== 1 ? { instance: inst } : {}),
+        });
+        return;
+      }
+      if (expectedToken && sandboxToken !== undefined && sandboxToken !== expectedToken) return;
       if (name === "csp-violation") {
         log({
           ts: now(), dir: "error", kind: "event", method: "csp-violation",
           payload: truncatePayload(data), marker: "csp-violation", data,
+          ...(inst !== 1 ? { instance: inst } : {}),
         });
       } else {
-        log({ ts: now(), dir: "event", kind: "event", method: String(name), payload: truncatePayload(data) });
+        log({
+          ts: now(), dir: "event", kind: "event", method: String(name),
+          payload: truncatePayload(data), ...(inst !== 1 ? { instance: inst } : {}),
+        });
       }
     },
     true,
@@ -440,8 +500,11 @@ async function main(): Promise<void> {
   const iframe = createSandboxIframe(config, sandboxAttr);
   const proxyReady = waitForProxyReady(iframe, 1);
 
-  iframe.src = config.sandboxUrl;
   document.getElementById("frameholder")!.appendChild(iframe);
+  const token1 = mintSandboxToken();
+  const win1 = trackSandboxIframe(iframe, 1, token1);
+  const isEscaped1 = () => escapedWindows.has(win1);
+  iframe.src = config.sandboxUrl;
   log({ ts: now(), dir: "event", kind: "event", method: "sandbox-loading", payload: config.sandboxUrl });
   await proxyReady;
 
@@ -470,13 +533,7 @@ async function main(): Promise<void> {
   // requests beyond ping/ui/initialize get JSON-RPC errors, as with a
   // maximally restrictive host. The difference is visible in the
   // ui/initialize response's capabilities in the log.
-
-  bridge.onsizechange = ({ height }) => {
-    if (height !== undefined) iframe.style.height = `${Math.min(height, 4000)}px`;
-  };
-  bridge.onloggingmessage = (params) => {
-    log({ ts: now(), dir: "event", kind: "event", method: `app-log/${params.level}`, payload: truncatePayload(params.data) });
-  };
+  wireCommonBridgeHandlers(bridge, iframe, 1);
 
   const initialized = new Promise<void>((resolve) => {
     bridge.oninitialized = () => resolve();
@@ -484,8 +541,9 @@ async function main(): Promise<void> {
 
   const profile = config.profile;
   const transport = new LoggingTransport(
-    new PostMessageTransport(iframe.contentWindow!, iframe.contentWindow!),
+    new PostMessageTransport(win1, win1),
     profile ? { instance: 1, otherNonce: profile.instanceNonces[1] } : undefined,
+    isEscaped1,
   );
   await bridge.connect(transport);
 
@@ -494,27 +552,32 @@ async function main(): Promise<void> {
     html: config.resource.html,
     csp: config.resource.csp as never,
     permissions: config.resource.permissions as never,
+    sandboxToken: token1,
     ...(profile ? { sandbox: profile.sandbox } : {}),
-  });
+  } as never);
 
   await initialized;
-
-  // Simulate the LLM host flow (what Claude does after the model calls the
-  // tool): send input, execute on the server, send result.
-  await bridge.sendToolInput({ arguments: config.toolArgs });
-  try {
-    const result = await window.__mcpProxy("tools/call:harness", {
-      name: config.toolName,
-      arguments: config.toolArgs,
+  const appCaps = bridge.getAppCapabilities();
+  if (appCaps?.tools) {
+    log({
+      ts: now(), dir: "event", kind: "event", method: "view-tools/capability",
+      payload: truncatePayload(appCaps.tools),
     });
-    await announceToolCallId(bridge, config, 1);
-    await bridge.sendToolResult(profile ? plantNonce(result, profile.instanceNonces[0]) : result);
-  } catch (e) {
-    await bridge.sendToolCancelled({ reason: e instanceof Error ? e.message : String(e) });
   }
 
+  await deliverInitialToolCall(
+    bridge,
+    config,
+    1,
+    "tools/call:harness",
+    profile?.instanceNonces[0],
+    isEscaped1,
+  );
+
   if (profile) {
-    runProfileExtras(config, bridge, capabilities).catch((e) => {
+    runProfileExtras(config, bridge, capabilities, isEscaped1, (cfg, caps) =>
+      mountSecondInstance(cfg, caps, mintSandboxToken, trackSandboxIframe, escapedWindows),
+    ).catch((e) => {
       log({ ts: now(), dir: "error", kind: "event", method: "profile-extras-error", payload: truncatePayload(e instanceof Error ? e.stack ?? e.message : e) });
     });
   }
@@ -556,8 +619,54 @@ function waitForProxyReady(iframe: HTMLIFrameElement, instance: number): Promise
   });
 }
 
-interface ProtocolHandlers {
-  setRequestHandler(schema: unknown, handler: (request: unknown) => Promise<unknown>): void;
+function wireCommonBridgeHandlers(
+  bridge: AppBridge,
+  iframe: HTMLIFrameElement,
+  instance: number,
+): void {
+  bridge.onsizechange = ({ height }) => {
+    if (height !== undefined) iframe.style.height = `${Math.min(height, 4000)}px`;
+  };
+  bridge.onloggingmessage = (params) => {
+    log({
+      ts: now(), dir: "event", kind: "event", method: `app-log/${params.level}`,
+      payload: truncatePayload(params.data), ...(instance !== 1 ? { instance } : {}),
+    });
+  };
+  bridge.setNotificationHandler("notifications/tools/list_changed", async () => {
+    log({
+      ts: now(), dir: "event", kind: "event", method: "view-tools/list_changed",
+      payload: "view reported updated client/WebMCP tool list",
+      ...(instance !== 1 ? { instance } : {}),
+    });
+  });
+}
+
+/** Simulate the LLM host flow: send input, call server tool, deliver result (unless escaped). */
+async function deliverInitialToolCall(
+  bridge: AppBridge,
+  config: HarnessConfig,
+  instance: number,
+  proxyOp: string,
+  nonce: string | undefined,
+  isEscaped: () => boolean,
+): Promise<void> {
+  if (isEscaped()) return;
+  await bridge.sendToolInput({ arguments: config.toolArgs });
+  try {
+    const result = await window.__mcpProxy(proxyOp, {
+      name: config.toolName,
+      arguments: config.toolArgs,
+    });
+    await announceToolCallId(bridge, config, instance, isEscaped);
+    if (!isEscaped()) {
+      await bridge.sendToolResult(nonce ? plantNonce(result, nonce) : result);
+    }
+  } catch (e) {
+    if (!isEscaped()) {
+      await bridge.sendToolCancelled({ reason: e instanceof Error ? e.message : String(e) });
+    }
+  }
 }
 
 /** Manual proxy handlers — the Node side holds the real MCP client. */
@@ -571,15 +680,8 @@ function registerProxyHandlers(bridge: AppBridge): void {
     if (rejection) throw Object.assign(new Error(rejection.message), { code: rejection.code });
     return result;
   };
-  // The App Bridge has no listServerTools, so an app that wants the host's
-  // tool names hand-rolls this frame — ext-apps#745's other correct route.
-  // The cast is because ext-apps' published .d.ts imports its base class with
-  // extensionless paths, which NodeNext cannot resolve, so AppBridge's
-  // inherited Protocol members are invisible to tsc (present at runtime).
-  (bridge as unknown as ProtocolHandlers).setRequestHandler(
-    ListToolsRequestSchema,
-    async () => await window.__mcpProxy("tools/list", {}),
-  );
+  // ext-apps 2.x replaces (Schema, handler) with the method-name form on Protocol.
+  bridge.setRequestHandler("tools/list", async () => await window.__mcpProxy("tools/list", {}));
   bridge.onlistresources = async (params) =>
     await window.__mcpProxy("resources/list", params ?? {});
   bridge.onreadresource = async (params) =>
@@ -610,11 +712,13 @@ async function runProfileExtras(
   config: HarnessConfig,
   bridge: AppBridge,
   capabilities: Record<string, unknown>,
+  isEscaped1: () => boolean,
+  launchSecondInstance: (cfg: HarnessConfig, caps: Record<string, unknown>) => Promise<void>,
 ): Promise<void> {
   const profile = config.profile!;
 
   if (profile.mountSecondInstance) {
-    mountSecondInstance(config, capabilities).catch((e) => {
+    launchSecondInstance(config, capabilities).catch((e) => {
       log({
         ts: now(), dir: "error", kind: "event", method: "instance2-error",
         payload: truncatePayload(e instanceof Error ? e.message : e),
@@ -629,9 +733,10 @@ async function runProfileExtras(
     });
   }
 
-  if (!profile.secondToolArgs) return;
+  if (!profile.secondToolArgs || isEscaped1()) return;
   // Give the app a beat to render state #1 before changing it.
   await sleep(800);
+  if (isEscaped1()) return;
   log({
     ts: now(), dir: "server", kind: "event", method: "tools/call (redelivery probe)",
     payload: truncatePayload(profile.secondToolArgs), marker: "second-call-sent",
@@ -642,8 +747,10 @@ async function runProfileExtras(
       arguments: profile.secondToolArgs,
     });
     if (profile.redeliversToolResult) {
-      // Real hosts deliver error results too — check 8 judges isError itself.
-      await bridge.sendToolResult(plantNonce(result2, profile.instanceNonces[0]));
+      if (!isEscaped1()) {
+        // Real hosts deliver error results too — check 8 judges isError itself.
+        await bridge.sendToolResult(plantNonce(result2, profile.instanceNonces[0]));
+      }
     } else {
       log({
         ts: now(), dir: "event", kind: "event", method: "second-tool-result-withheld",
@@ -659,6 +766,9 @@ async function runProfileExtras(
 async function mountSecondInstance(
   config: HarnessConfig,
   capabilities: Record<string, unknown>,
+  mintSandboxToken: () => string,
+  trackSandboxIframe: (iframe: HTMLIFrameElement, instance: number, token: string) => Window,
+  escapedWindows: WeakSet<Window>,
 ): Promise<void> {
   const profile = config.profile!;
 
@@ -688,8 +798,11 @@ async function mountSecondInstance(
 
   const iframe2 = createSandboxIframe(config, profile.sandbox);
   const proxyReady2 = waitForProxyReady(iframe2, 2);
-  iframe2.src = config.sandboxUrl;
   document.getElementById("frameholder")!.appendChild(iframe2);
+  const token2 = mintSandboxToken();
+  const win2 = trackSandboxIframe(iframe2, 2, token2);
+  const isEscaped2 = () => escapedWindows.has(win2);
+  iframe2.src = config.sandboxUrl;
   await proxyReady2;
 
   const bridge2 = new AppBridge(
@@ -699,35 +812,32 @@ async function mountSecondInstance(
     { hostContext: hostContext(config) },
   );
   if (config.mode === "trusted") registerProxyHandlers(bridge2);
-  bridge2.onsizechange = ({ height }) => {
-    if (height !== undefined) iframe2.style.height = `${Math.min(height, 4000)}px`;
-  };
+  wireCommonBridgeHandlers(bridge2, iframe2, 2);
   const initialized2 = new Promise<void>((resolve) => {
     bridge2.oninitialized = () => resolve();
   });
   const transport2 = new LoggingTransport(
-    new PostMessageTransport(iframe2.contentWindow!, iframe2.contentWindow!),
+    new PostMessageTransport(win2, win2),
     { instance: 2, otherNonce: profile.instanceNonces[0] },
+    isEscaped2,
   );
   await bridge2.connect(transport2);
   await bridge2.sendSandboxResourceReady({
     html: html2,
     csp: config.resource.csp as never,
     permissions: config.resource.permissions as never,
+    sandboxToken: token2,
     sandbox: profile.sandbox,
-  });
+  } as never);
   await initialized2;
-  await bridge2.sendToolInput({ arguments: config.toolArgs });
-  try {
-    const result = await window.__mcpProxy("tools/call:instance2", {
-      name: config.toolName,
-      arguments: config.toolArgs,
-    });
-    await announceToolCallId(bridge2, config, 2);
-    await bridge2.sendToolResult(plantNonce(result, profile.instanceNonces[1]));
-  } catch (e) {
-    await bridge2.sendToolCancelled({ reason: e instanceof Error ? e.message : String(e) });
-  }
+  await deliverInitialToolCall(
+    bridge2,
+    config,
+    2,
+    "tools/call:instance2",
+    profile.instanceNonces[1],
+    isEscaped2,
+  );
 }
 
 main().catch((e) => {

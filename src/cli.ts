@@ -121,7 +121,7 @@ Notes:
   names what the server actually offers.
 
   '3p' is accepted for compatibility but deploymentMode does not exist in the MCP
-  Apps SDK (verified against ext-apps 1.7.4); it maps to --mode strict, a host that
+  Apps SDK (verified against ext-apps 2.1.0); it maps to --mode strict, a host that
   advertises no optional capabilities — reproducing restrictive-host failures.
 
 Grading a HOST instead of a server: mcp-app-debug host  (see: mcp-app-debug host --help)
@@ -277,6 +277,7 @@ hostProgram
     120,
   )
   .option("--json", "CI mode: one final JSON report on stdout, no live chip output; ends early once every check resolves")
+  .option("--probe-nav-escape", "opt-in GHSA-h9j8-vj8g-v3gg probe: navigate the inner probe iframe to /escaped after report and test whether the host keeps relaying tools/call")
   .addHelpText(
     "after",
     `
@@ -291,6 +292,10 @@ The 7 host checks (each PASS / FAIL / INCONCLUSIVE — never a guess):
                                  inside the tool-result payload
   6. app-call-relayed            the app's own tools/call reached the server
   7. sandbox-origin-and-csp      distinct sandbox origin, no CSP violations
+                                 (connect-src blocks undeclared egress)
+  Optional (--probe-nav-escape):
+  8. nav-escape-blocked          post-navigation tools/call relay is severed
+                                 after the iframe navigates away (GHSA-h9j8-vj8g-v3gg)
 
 Exit codes:
   0  no check failed (inconclusive checks do not fail the run)
@@ -300,6 +305,7 @@ Exit codes:
 Examples:
   mcp-app-debug host                      # wait on http://localhost:3111/mcp
   mcp-app-debug host --port 4000 --json   # CI verdict as JSON
+  mcp-app-debug host --probe-nav-escape   # also test GHSA-h9j8-vj8g-v3gg relay guard
   mcp-app-debug host --stdio              # for hosts that spawn a command
 `,
   )
@@ -309,6 +315,7 @@ Examples:
       stdio: Boolean(options.stdio),
       windowSec: options.window,
       json: Boolean(options.json),
+      probeNavEscape: Boolean(options.probeNavEscape),
     });
     process.exitCode = exitCode;
     // Same Windows stdout-flush dance as scan mode.

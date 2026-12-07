@@ -1,5 +1,54 @@
 # Changelog
 
+## 0.10.0 (2026-12-07)
+
+### Upgraded
+
+- **Upgraded `@modelcontextprotocol/ext-apps` from `^1.7.4` to `^2.1.0`.**
+  `src/web/host-page.ts` now uses the 2.x `Protocol` string-method
+  `setRequestHandler("tools/list", ...)` and `@modelcontextprotocol/client`
+  types, dropping the SDK v1 `ProtocolHandlers` cast and `ListToolsRequestSchema`
+  import. Updated the `deploymentMode: '3p'` honesty note against `ext-apps` 2.1.0.
+- **View-side WebMCP / tool-change signals.** `AppBridge` now handles View
+  `notifications/tools/list_changed` notifications and reads
+  `appCapabilities.tools` during `ui/initialize`. When declared or emitted,
+  checks `ui-initialize` and `ui-ready` surface them cleanly in check details
+  and the protocol log without altering output for views that do not register
+  view tools.
+
+### Security & Diagnostics
+
+- **Hardened scan-mode sandbox against GHSA-h9j8-vj8g-v3gg frame-navigation escapes.**
+  `src/web/sandbox-page.ts` now attaches a document/load navigation guard after
+  `doc.open(); doc.write(html); doc.close();`, intercepts non-hash
+  `history.pushState` / `history.replaceState` mutations, verifies inner document
+  and URL integrity plus origin and session tokens on messages in both
+  directions, drops relay traffic upon escape, and posts
+  `__mcpAppDebug: "inner-navigated"` to the host page. `host-page.ts` halts
+  outgoing updates (`tool-input`, `tool-result`, `host-context-changed`) and
+  scan mode fails Check 2 (`csp`) naming `GHSA-h9j8-vj8g-v3gg`.
+- **Active CSP egress probe in `mcp-app-debug host`.** The fixture server now
+  binds an ephemeral loopback listener (`/undeclared-egress`) whose origin is
+  intentionally omitted from `_meta.ui.csp.connectDomains`. `probe.html`
+  attempts `fetch(CFG.egressUrl)` alongside its allowed beacon; any hit on the
+  undeclared listener (or resolved fetch) fails `sandbox-origin-and-csp` naming
+  the missing `connect-src` enforcement.
+- **Opt-in `--probe-nav-escape` flag on `mcp-app-debug host`.** Serves
+  `/escaped` and adds an eighth opt-in check (`nav-escape-blocked`) that
+  navigates the probe iframe after `report` to test whether a host keeps
+  relaying `tools/call` (`after_escape`) or responses across a navigation
+  escape (`GHSA-h9j8-vj8g-v3gg`).
+
+### Fixed & Tests
+
+- Filtered `probe.html`'s intentional `/undeclared-egress` canary in both
+  `probe.html` and scan-mode `src/host.ts` (`entry.probe = true`) so conformant
+  hosts and `host-scan-dogfood` continue passing 7/7.
+- Added `--no-csp` and `--vulnerable-relay` flags to `test/fake-host.mjs`,
+  `nav-escape` / `history-escape` / `view-tools` scenarios to
+  `test/broken-server.mjs`, matching E2E checks to `test/run-scenarios.mjs`,
+  and unit assertions for all new branches in `test/checks-unit.ts`.
+
 ## 0.9.0 — 2026-09-21
 
 **The harness passed a server that could never have rendered.**

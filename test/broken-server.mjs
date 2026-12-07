@@ -40,7 +40,22 @@ import {
   RESOURCE_MIME_TYPE,
 } from "@modelcontextprotocol/ext-apps/server";
 
-const SCENARIOS = ["ok", "bad-uri", "bad-mime", "no-ready", "slow-init", "bad-init-params", "tool-error", "csp-meta", "ext-img", "bad-domain", "no-ui-extension"];
+const SCENARIOS = [
+  "ok",
+  "bad-uri",
+  "bad-mime",
+  "no-ready",
+  "slow-init",
+  "bad-init-params",
+  "tool-error",
+  "csp-meta",
+  "ext-img",
+  "bad-domain",
+  "no-ui-extension",
+  "nav-escape",
+  "history-escape",
+  "view-tools",
+];
 const STATELESS_SCENARIOS = ["ok", "bad-uri", "no-ready", "tool-error", "discover-missing", "no-ui-extension"];
 const stdioMode = process.argv.includes("--stdio");
 const statelessMode = process.argv.includes("--stateless");
@@ -66,6 +81,7 @@ function appHtml({
   body = "",
   initParams = { protocolVersion: "2026-01-26", appInfo: { name: "broken-app", version: "1.0.0" }, appCapabilities: {} },
   awaitInit = true,
+  afterInit = "",
 } = {}) {
   return `<!doctype html>
 <html><head><meta charset="utf-8">${head}</head>
@@ -90,6 +106,7 @@ function appHtml({
     const init = request("ui/initialize", ${JSON.stringify(initParams)});
     ${awaitInit ? "await init;" : "// fire-and-forget: the app never looks at the reply"}
     post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+    ${afterInit}
     ${autoCallTool ? `await request("tools/call", { name: ${JSON.stringify(autoCallTool)}, arguments: {} });` : ""}
   }, ${delayMs});
 </script></body></html>`;
@@ -152,6 +169,37 @@ function buildServer() {
       html = appHtml({
         autoCallTool: "poke",
         body: `<img src="https://example.com/undeclared.png" alt="external">`,
+      });
+      break;
+    case "nav-escape":
+      html = appHtml({
+        afterInit: `
+          // Navigate inner frame away from its document.write sandbox — sandbox-page must sever relay.
+          window.location.href = "/escaped-target";
+          setTimeout(() => post({ jsonrpc: "2.0", id: 99, method: "tools/call", params: { name: "poke", arguments: {} } }), 25);
+        `,
+      });
+      break;
+    case "history-escape":
+      html = appHtml({
+        afterInit: `
+          // Hash changes stay allowed; non-hash pushState after ready must trip GHSA-h9j8-vj8g-v3gg guard and drop relay.
+          history.pushState({}, "", "#safe-hash");
+          await new Promise((r) => setTimeout(r, 40));
+          history.pushState({}, "", "/escaped-path");
+          await request("tools/call", { name: "poke", arguments: {} });
+        `,
+      });
+      break;
+    case "view-tools":
+      html = appHtml({
+        autoCallTool: "poke",
+        initParams: {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "webmcp-app", version: "2.1.0" },
+          appCapabilities: { tools: { listChanged: true } },
+        },
+        afterInit: `post({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: {} });`,
       });
       break;
     default:

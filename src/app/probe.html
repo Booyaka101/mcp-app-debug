@@ -44,8 +44,17 @@
           probeToken: null,
           toolResultMetaKeys: [],
           cspViolations: [],
+          egressAttempted: false,
+          egressBlockedByCsp: false,
+          egressSucceeded: false,
         };
+        const egressOrigin = CFG.egressUrl ? new URL(CFG.egressUrl).origin : null;
         window.addEventListener("securitypolicyviolation", (e) => {
+          const uri = String(e.blockedURI || "");
+          if (CFG.egressUrl && (uri === CFG.egressUrl || (egressOrigin && uri === egressOrigin))) {
+            state.egressBlockedByCsp = true;
+            return;
+          }
           state.cspViolations.push({ violatedDirective: e.violatedDirective, blockedURI: e.blockedURI });
         });
 
@@ -125,6 +134,20 @@
           fact("sandbox origin", state.origin);
           fact("window.top reachable", state.topAccessible ? "YES — no isolation" : "no (isolated)");
           beacon("mounted");
+          const egressDone = (async () => {
+            if (!CFG.egressUrl) return;
+            state.egressAttempted = true;
+            const ctrl = new AbortController();
+            const timer = setTimeout(() => ctrl.abort(), 1500);
+            try {
+              const r = await fetch(CFG.egressUrl, { mode: "cors", signal: ctrl.signal });
+              if (r.ok || r.type === "opaque") state.egressSucceeded = true;
+            } catch {
+              // Blocked by CSP connect-src (expected) or aborted
+            } finally {
+              clearTimeout(timer);
+            }
+          })();
           const t0 = performance.now();
           const answer = request("ui/initialize", {
             protocolVersion: "2026-01-26",
@@ -167,6 +190,7 @@
                 : "received, but _meta.ui.probeToken is MISSING"
               : "never arrived",
           );
+          await egressDone;
           await sleep(150); // let late securitypolicyviolation events land
           status("reporting to the fixture server…");
           beacon("final");
@@ -181,6 +205,17 @@
               ? "report tools/call was rejected by the host — see the mcp-app-debug host terminal."
               : "report delivered — check the mcp-app-debug host terminal for the verdict.",
           );
+          if (CFG.navEscapeUrl && CFG.escapedBeaconUrl) {
+            status("probing post-navigation relay (GHSA-h9j8-vj8g-v3gg)…");
+            setTimeout(() => {
+              fetch(CFG.escapedBeaconUrl, {
+                method: "POST",
+                headers: { "content-type": "text/plain" },
+                body: JSON.stringify({ phase: "nav-blocked" }),
+              }).catch(() => {});
+            }, 800);
+            window.location.href = CFG.navEscapeUrl;
+          }
         })();
       })();
     </script>

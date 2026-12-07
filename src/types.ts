@@ -30,7 +30,9 @@ export interface LogEntry {
     | "second-tool-result"
     | "second-tool-result-withheld"
     | "cross-instance-leak"
-    | "instance2-skipped";
+    | "instance2-skipped"
+    | "view-tools-changed"
+    | "inner-navigated";
   /** extra structured data for markers (e.g. CSP violation details) */
   data?: Record<string, unknown>;
   /** which app instance the entry belongs to (profile mode only; 1 when absent) */
@@ -195,6 +197,12 @@ export interface HarnessState {
   /** the harness-simulated LLM tool call result (not counted for check e) */
   harnessToolCall?: { name: string; isError: boolean };
   interactNote?: string;
+  /** appCapabilities.tools declared by the View in ui/initialize */
+  viewToolsCapability?: Record<string, unknown>;
+  /** count of notifications/tools/list_changed received from the View */
+  viewToolChanges?: number;
+  /** set when the scan-mode sandbox inner iframe navigated away from its written doc */
+  sandboxNavigation?: { reason: string; to?: string; at: number };
 
   /* -- profile mode (checks 8-10); all undefined outside --profile runs -- */
   /** first ui/notifications/tool-result reached the app (transport send) */
@@ -309,6 +317,9 @@ export interface ProbeBeacon {
   probeToken?: string | null;
   toolResultMetaKeys?: string[];
   cspViolations?: Array<{ violatedDirective?: string; blockedURI?: string }>;
+  egressAttempted?: boolean;
+  egressBlockedByCsp?: boolean;
+  egressSucceeded?: boolean;
 }
 
 /** Everything the fixture server records about the connecting host. All
@@ -337,6 +348,16 @@ export interface HostObservations {
   beacons: ProbeBeacon[];
   reportCalls: number;
   reportCallAt?: number;
+  undeclaredEgressAt?: number;
+  undeclaredEgressHits?: number;
+  probeNavEscape?: boolean;
+  escapedPageLoadedAt?: number;
+  escapedNavBlockedAt?: number;
+  escapedToolCallAt?: number;
+  escapedToolCalls?: number;
+  escapedReplySeen?: boolean;
+  escapedReplyMethod?: string;
+  escapedDoneAt?: number;
 }
 
 export interface HostCheckResult {
@@ -347,7 +368,8 @@ export interface HostCheckResult {
     | "ui-initialize-answered"
     | "tool-result-meta-preserved"
     | "app-call-relayed"
-    | "sandbox-origin-and-csp";
+    | "sandbox-origin-and-csp"
+    | "nav-escape-blocked";
   title: string;
   /** the authoritative outcome — INCONCLUSIVE is never counted as failed */
   verdict: "pass" | "fail" | "inconclusive";

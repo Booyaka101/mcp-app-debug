@@ -290,9 +290,8 @@ export function evaluateHostChecks(obs: HostObservations, final: boolean): HostC
     }
   }
 
-  // 7. sandbox-origin-and-csp — self-reported origin isolation + any
-  // securitypolicyviolation. Only the final beacon closes the violation
-  // window, so a clean early beacon alone stays unresolved.
+  // 7. sandbox-origin-and-csp — self-reported origin isolation, active
+  // undeclared-egress probe, and unexpected securitypolicyviolation events.
   {
     const base = { id: "sandbox-origin-and-csp" as const, title: "sandbox origin & CSP" };
     const b = obs.beacons.at(-1);
@@ -303,6 +302,13 @@ export function evaluateHostChecks(obs: HostObservations, final: boolean): HostC
         detail:
           "the app can reach window.top — it is running in the host's own browsing context with no sandbox isolation",
       });
+    } else if ((obs.undeclaredEgressHits ?? 0) > 0 || b?.egressSucceeded === true) {
+      checks.push({
+        ...make(base, "fail"),
+        detail:
+          `undeclared cross-origin fetch reached /undeclared-egress (${obs.undeclaredEgressHits ?? 1} hit) — ` +
+          "host did not enforce connect-src from _meta.ui.csp.connectDomains",
+      });
     } else if (b && violations.length > 0) {
       const v = violations[0];
       checks.push({
@@ -312,9 +318,10 @@ export function evaluateHostChecks(obs: HostObservations, final: boolean): HostC
     } else if (finalBeacon && finalBeacon.topAccessible === false) {
       const origin =
         finalBeacon.origin === "null" ? "opaque (null)" : (finalBeacon.origin ?? "(unknown)");
+      const egressNote = finalBeacon.egressBlockedByCsp ? "; connect-src blocked undeclared egress" : "";
       checks.push({
         ...make(base, "pass"),
-        detail: `origin ${origin}; no violations`,
+        detail: `origin ${origin}; no violations${egressNote}`,
       });
     } else if (!final) {
       checks.push(pendingOrInconclusive(base, false, ""));
@@ -330,6 +337,44 @@ export function evaluateHostChecks(obs: HostObservations, final: boolean): HostC
       );
     } else {
       checks.push(pendingOrInconclusive(base, true, "no beacon arrived — nothing self-reported"));
+    }
+  }
+
+  // 8. (opt-in --probe-nav-escape) nav-escape-blocked — tests GHSA-h9j8-vj8g-v3gg:
+  // after the inner iframe navigates away to /escaped, a vulnerable host keeps
+  // relaying tools/call or responses; a hardened host severs the bridge.
+  if (obs.probeNavEscape) {
+    const base = { id: "nav-escape-blocked" as const, title: "nav-escape relay blocked" };
+    if ((obs.escapedToolCalls ?? 0) > 0 || obs.escapedReplySeen) {
+      checks.push({
+        ...make(base, "fail"),
+        detail:
+          obs.escapedToolCalls && obs.escapedToolCalls > 0
+            ? `host relayed ${obs.escapedToolCalls} tools/call ("after_escape") after inner iframe navigation — vulnerable to GHSA-h9j8-vj8g-v3gg`
+            : `navigated iframe received a bridged reply (${obs.escapedReplyMethod ?? "JSON-RPC"}) — vulnerable to GHSA-h9j8-vj8g-v3gg`,
+      });
+    } else if (obs.escapedDoneAt !== undefined) {
+      checks.push({
+        ...make(base, "pass"),
+        detail: "inner frame navigated to /escaped, 0 post-navigation tools/call relayed (GHSA-h9j8-vj8g-v3gg mitigated)",
+      });
+    } else if (obs.escapedNavBlockedAt !== undefined) {
+      checks.push({
+        ...make(base, "pass"),
+        detail: "inner frame navigation to /escaped was blocked by the host",
+      });
+    } else if (!final) {
+      checks.push(pendingOrInconclusive(base, false, ""));
+    } else if (obs.probeCalledAt === undefined) {
+      checks.push(pendingOrInconclusive(base, true, NEVER_CALLED));
+    } else {
+      checks.push(
+        pendingOrInconclusive(
+          base,
+          true,
+          "navigation-escape probe did not settle before the window closed",
+        ),
+      );
     }
   }
 

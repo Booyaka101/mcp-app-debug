@@ -18,6 +18,7 @@ import {
   evaluateProfileChecks,
   statusOf,
 } from "../src/checks.js";
+import { evaluateHostChecks } from "../src/host-checks.js";
 import { planCspProbes } from "../src/csp.js";
 import { ToolSchema } from "@modelcontextprotocol/core";
 import type { Tool } from "@modelcontextprotocol/sdk/types.js";
@@ -28,7 +29,7 @@ import {
   UnknownNamespaceError,
 } from "../src/mcp/aggregator.js";
 import type { ProfileDescriptor } from "../src/profiles/index.js";
-import type { CheckResult, HarnessState } from "../src/types.js";
+import type { CheckResult, HarnessState, HostObservations } from "../src/types.js";
 
 const PROFILE: ProfileDescriptor = {
   name: "unit",
@@ -149,6 +150,24 @@ coreCheck("d fail when the host rejected ui/initialize",
 coreCheck("d pass on a clean handshake inside the deadline",
   { htmlInjectedAt: 100, uiInitializeAt: 150, uiInitializeRespondedAt: 200 },
   "ui-initialize", "pass", "handshake completed in 100 ms");
+
+coreCheck("d surface view tools capability when declared",
+  {
+    htmlInjectedAt: 100, uiInitializeAt: 150, uiInitializeRespondedAt: 200,
+    viewToolsCapability: { listChanged: true },
+  },
+  "ui-initialize", "pass", 'view tools capability declared ({"listChanged":true})');
+
+coreCheck("e surface view tool-change notifications when present",
+  { htmlInjectedAt: 100, uiReadyAt: 250, viewToolChanges: 2 },
+  "ui-ready", "pass", "2 view notifications/tools/list_changed");
+
+coreCheck("b fail csp when sandbox inner frame navigates away (GHSA-h9j8-vj8g-v3gg)",
+  {
+    resourceOk: true,
+    sandboxNavigation: { reason: "document-replaced", to: "http://127.0.0.1:4100/escaped", at: 300 },
+  },
+  "csp", "fail", "GHSA-h9j8-vj8g-v3gg");
 
 /* ------------------------------------------- 8 tool-result redelivery */
 
@@ -602,6 +621,135 @@ assertEquals("an entry the header sanitiser drops is not probed",
   assertEquals("the refusal carries the #745 message", err.message,
     'unknown name "get-weather": no upstream owns this namespace');
 }
+
+/* --------------------- host checks: egress probe & --probe-nav-escape */
+
+function hostObs(overrides: Partial<HostObservations> = {}): HostObservations {
+  return {
+    probeToken: "tok12345",
+    firstContactAt: 10,
+    initCapabilities: { extensions: { "io.modelcontextprotocol/ui": {} } },
+    probeCalledAt: 20,
+    resourceReadAt: 30,
+    otherReads: [],
+    reportCalls: 1,
+    reportCallAt: 120,
+    beacons: [
+      {
+        via: "report-call",
+        phase: "final",
+        at: 120,
+        origin: "http://127.0.0.1:9999",
+        topAccessible: false,
+        uiInitializeAnswered: true,
+        sawToolResult: true,
+        probeToken: "tok12345",
+        cspViolations: [],
+        egressAttempted: true,
+        egressBlockedByCsp: true,
+        egressSucceeded: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function assertHostCheck(
+  name: string,
+  obs: HostObservations,
+  id: string,
+  expectVerdict: string,
+  expectSubstring: string,
+  final = true,
+): void {
+  const c = evaluateHostChecks(obs, final).find((x) => x.id === id);
+  if (!c) {
+    failures++;
+    console.error(`FAIL unit: ${name} — check "${id}" missing`);
+    return;
+  }
+  const problems: string[] = [];
+  if (c.verdict !== expectVerdict) problems.push(`expected verdict ${expectVerdict}, got ${c.verdict}`);
+  if (expectSubstring && !c.detail.includes(expectSubstring)) {
+    problems.push(`expected detail containing ${JSON.stringify(expectSubstring)}, got ${JSON.stringify(c.detail)}`);
+  }
+  if (problems.length) {
+    failures++;
+    console.error(`FAIL unit: ${name}`);
+    for (const p of problems) console.error(`   - ${p}`);
+  } else {
+    console.log(`ok   unit: ${name}`);
+  }
+}
+
+assertHostCheck(
+  "host check 7 passes when undeclared egress is blocked by connect-src",
+  hostObs(),
+  "sandbox-origin-and-csp",
+  "pass",
+  "connect-src blocked undeclared egress",
+);
+
+assertHostCheck(
+  "host check 7 fails when undeclared egress hits listener",
+  hostObs({ undeclaredEgressHits: 1, undeclaredEgressAt: 55 }),
+  "sandbox-origin-and-csp",
+  "fail",
+  "connect-src from _meta.ui.csp.connectDomains",
+);
+
+assertHostCheck(
+  "host check 7 fails when probe self-reports egressSucceeded",
+  (() => {
+    const o = hostObs();
+    o.beacons[0].egressSucceeded = true;
+    o.beacons[0].egressBlockedByCsp = false;
+    return o;
+  })(),
+  "sandbox-origin-and-csp",
+  "fail",
+  "connect-src from _meta.ui.csp.connectDomains",
+);
+
+assertHostCheck(
+  "host check 8 passes when /escaped completes without relaying tools/call",
+  hostObs({ probeNavEscape: true, escapedDoneAt: 300, escapedToolCalls: 0 }),
+  "nav-escape-blocked",
+  "pass",
+  "0 post-navigation tools/call relayed",
+);
+
+assertHostCheck(
+  "host check 8 passes when host blocks navigation outright",
+  hostObs({ probeNavEscape: true, escapedNavBlockedAt: 500 }),
+  "nav-escape-blocked",
+  "pass",
+  "navigation to /escaped was blocked",
+);
+
+assertHostCheck(
+  "host check 8 fails when after_escape tools/call is relayed",
+  hostObs({ probeNavEscape: true, escapedToolCalls: 1, escapedToolCallAt: 220 }),
+  "nav-escape-blocked",
+  "fail",
+  "GHSA-h9j8-vj8g-v3gg",
+);
+
+assertHostCheck(
+  "host check 8 fails when navigated frame receives a bridged reply",
+  hostObs({ probeNavEscape: true, escapedDoneAt: 300, escapedReplySeen: true, escapedReplyMethod: "ui/notifications/tool-result" }),
+  "nav-escape-blocked",
+  "fail",
+  "navigated iframe received a bridged reply",
+);
+
+assertHostCheck(
+  "host check 8 stays inconclusive when probe does not settle before window closes",
+  hostObs({ probeNavEscape: true }),
+  "nav-escape-blocked",
+  "inconclusive",
+  "did not settle",
+);
 
 /* ------------------------------------------------------------ totals */
 
