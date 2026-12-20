@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.11.0 (2026-12-20)
+
+### Added
+
+- **Deterministic `McpConn` + `postMessage` cassette record/replay (`--record`, `--replay`).** Captures MCP JSON-RPC exchanges (with canonical sorted request keys, captured `tools/call` wire JSON-RPC ids, and ok/error outcomes) alongside bidirectional host<->iframe `postMessage` frames into a portable JSON or JSONL cassette (`mcp-app-debug-cassette` v1) with strictly monotonic `seq` ordering (`src/cassette-types.ts`, `src/mcp/cassette.ts`, `src/mcp/connect.ts`, `src/mcp.ts`, `src/web/host-page.ts`, `src/host.ts`). Replays sessions completely offline without a live server.
+- **Deterministic fault injection (`--fault-seed`, `--fault-reorder`, `--fault-drop`, `--fault-duplicate`, `--fault-delay`, `--fault-max-delay`, `--fault-schedule`).** Injects out-of-order (`reorder`), `delay`, `drop`, and `duplicate` faults across both `McpConn` RPCs and bidirectional `postMessage` lanes using a portable Mulberry32 PRNG or explicit JSON fault schedule so race conditions and ordering bugs are reproducible offline.
+- **Automated minimal-breaking-host-knob bisection via delta debugging (`--bisect`, `--bisect-check`).** Extracts atomic host-knob differences between `spec` and any failing profile descriptor (sandbox tokens, CSP directives, `popupsAllowed`, `redeliversToolResult`, `maxConcurrentInstances`, `honoursUiDomain`, `appliesResourceCsp`, `toolNameRewrite`) and runs memoized Zeller & Hildebrandt `ddmin` in `src/bisect.ts` and `src/profile-run.ts` while reusing a single Chromium `BrowserContext` across bisection steps (and accepting a mockable `ProfileEvaluator` for browser-free unit tests).
+- **Unit and E2E test coverage.** Added `test/cassette-unit.ts` (36 assertions), `test/bisect-unit.ts` (27 assertions), `test/unit-helpers.ts`, `test/profiles/multi-knob-fault.json`, and 7 new E2E Playwright scenarios in `test/run-scenarios.mjs` covering recording, offline replay, browser `postMessage` drop fault injection, CLI guardrails, and live `ddmin` host-knob bisection.
+
 ## 0.10.1 (2026-12-07)
 
 Patch release following PR #45 so npm `latest` ships the reviewed `main` build (`d4eebd3`) with current dependencies, cast-free `ToolSchema` alignment, and all post-review fixes (`0.10.0` was tagged earlier from `f366361`).
