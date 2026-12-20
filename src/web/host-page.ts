@@ -16,6 +16,13 @@ import {
   type McpUiHostContext,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
+import {
+  FaultyTransport,
+  hasActiveFaults,
+  type FaultConfig,
+  type FaultEvent,
+  type PostMessageDirection,
+} from "../cassette-types.js";
 import type { CheckResult, HarnessConfig, LogEntry } from "../types.js";
 import { truncatePayload } from "../types.js";
 
@@ -23,6 +30,11 @@ declare global {
   interface Window {
     __mcpProxy: (op: string, params: unknown) => Promise<never>;
     __mcpLog: (entry: LogEntry) => void;
+    __mcpCassetteFrame?: (frame: {
+      dir: PostMessageDirection;
+      instance: number;
+      message: unknown;
+    }) => void;
     __appendLog: (entry: LogEntry) => void;
     __setChecks: (checks: CheckResult[], done: boolean) => void;
   }
@@ -244,10 +256,24 @@ function kindOf(message: JSONRPCMessage): string {
   return "response";
 }
 
+function recordCassetteFrame(
+  enabled: boolean,
+  dir: PostMessageDirection,
+  instance: number,
+  message: unknown,
+): void {
+  if (!enabled) return;
+  try {
+    window.__mcpCassetteFrame?.({ dir, instance, message });
+  } catch {
+    // binding unavailable outside harness
+  }
+}
+
 /**
- * Wraps PostMessageTransport so every JSON-RPC message in both directions is
- * logged with direction, timestamp, method and truncated payload, and
- * timeline markers for the checks are emitted.
+ * Wraps PostMessageTransport (and optional FaultyTransport) so every delivered
+ * JSON-RPC message in both directions is logged with direction, timestamp,
+ * method, truncated payload, timeline markers, and optional raw cassette capture.
  */
 class LoggingTransport implements Transport {
   onclose?: () => void;
@@ -257,80 +283,89 @@ class LoggingTransport implements Transport {
   setProtocolVersion?: (version: string) => void;
   private initId: unknown = null;
   private toolResultsSent = 0;
+  private readonly wire: Transport;
+  private readonly faultManaged: boolean;
 
   constructor(
-    private inner: PostMessageTransport,
+    inner: PostMessageTransport,
     /** profile mode: which app instance this transport serves, and the OTHER
      * instance's nonce so cross-instance leakage is detectable on the wire */
     private profileCtx?: { instance: number; otherNonce: string },
     /** true once sandbox-page reports inner-navigated (GHSA-h9j8-vj8g-v3gg) */
     private isEscaped?: () => boolean,
-  ) {}
+    private readonly cassetteOpts?: { record?: boolean; faults?: FaultConfig },
+  ) {
+    const instance = profileCtx?.instance ?? 1;
+    if (hasActiveFaults(cassetteOpts?.faults)) {
+      this.faultManaged = true;
+      this.wire = new FaultyTransport(inner, cassetteOpts!.faults, {
+        instance,
+        onFault: (ev: FaultEvent) => {
+          log(
+            this.tag({
+              ts: now(),
+              dir: "event",
+              kind: "event",
+              method: "fault-injected",
+              payload: truncatePayload(
+                `${ev.dir ?? ev.channel} ${ev.method ?? "(response)"} -> ${ev.action} (${ev.detail})`,
+              ),
+            }),
+          );
+        },
+        onDelivered: (dir, message) => {
+          if (dir === "host→app") this.observeOutgoing(message);
+        },
+      });
+    } else {
+      this.faultManaged = false;
+      this.wire = inner;
+    }
+  }
 
   private tag(entry: LogEntry): LogEntry {
     if (this.profileCtx) entry.instance = this.profileCtx.instance;
     return entry;
   }
 
-  async start(): Promise<void> {
-    this.inner.onclose = () => this.onclose?.();
-    this.inner.onerror = (error: Error) => {
-      log({ ts: now(), dir: "error", kind: "transport", method: "transport-error", payload: truncatePayload(error.message) });
-      this.onerror?.(error);
+  private observeIncoming(message: JSONRPCMessage): void {
+    const instance = this.profileCtx?.instance ?? 1;
+    recordCassetteFrame(Boolean(this.cassetteOpts?.record), "app→host", instance, message);
+    const m = message as { method?: string; id?: unknown; params?: unknown; result?: unknown; error?: unknown };
+    const entry: LogEntry = {
+      ts: now(),
+      dir: "app→host",
+      kind: kindOf(message),
+      method: m.method,
+      id: m.id as string | number | undefined,
+      payload: truncatePayload(m.params ?? m.result ?? m.error ?? {}),
     };
-    this.inner.onmessage = (message: JSONRPCMessage, extra?: unknown) => {
-      if (this.isEscaped?.()) {
-        const m = message as { method?: string; id?: unknown };
-        log(this.tag({
-          ts: now(), dir: "error", kind: "event", method: "blocked-escaped-message",
-          payload: truncatePayload({ method: m.method, id: m.id }),
-        }));
-        return;
+    if (m.method === "ui/initialize") {
+      this.initId = m.id;
+      entry.marker = "ui-initialize";
+      const viewTools = (m.params as { appCapabilities?: { tools?: unknown } } | undefined)?.appCapabilities?.tools;
+      if (viewTools && typeof viewTools === "object") {
+        entry.data = { viewToolsCapability: viewTools };
       }
-      const m = message as { method?: string; id?: unknown; params?: unknown; result?: unknown; error?: unknown };
-      const entry: LogEntry = {
-        ts: now(),
-        dir: "app→host",
-        kind: kindOf(message),
-        method: m.method,
-        id: m.id as string | number | undefined,
-        payload: truncatePayload(m.params ?? m.result ?? m.error ?? {}),
-      };
-      if (m.method === "ui/initialize") {
-        this.initId = m.id;
-        entry.marker = "ui-initialize";
-        const viewTools = (m.params as { appCapabilities?: { tools?: unknown } } | undefined)?.appCapabilities?.tools;
-        if (viewTools && typeof viewTools === "object") {
-          entry.data = { viewToolsCapability: viewTools };
-        }
-      } else if (m.method === "ui/notifications/initialized") {
-        entry.marker = "ui-ready";
-      } else if (m.method === "notifications/tools/list_changed") {
-        entry.marker = "view-tools-changed";
-      }
-      log(this.tag(entry));
-      if (this.profileCtx && JSON.stringify(message).includes(this.profileCtx.otherNonce)) {
-        log(this.tag({
-          ts: now(), dir: "error", kind: "event", method: "cross-instance-leak",
-          payload: `frame on instance #${this.profileCtx.instance} carries instance #${this.profileCtx.instance === 1 ? 2 : 1}'s marker`,
-          marker: "cross-instance-leak",
-          data: { receivedOn: this.profileCtx.instance },
-        }));
-      }
-      this.onmessage?.(message, extra);
-    };
-    await this.inner.start();
+    } else if (m.method === "ui/notifications/initialized") {
+      entry.marker = "ui-ready";
+    } else if (m.method === "notifications/tools/list_changed") {
+      entry.marker = "view-tools-changed";
+    }
+    log(this.tag(entry));
+    if (this.profileCtx && JSON.stringify(message).includes(this.profileCtx.otherNonce)) {
+      log(this.tag({
+        ts: now(), dir: "error", kind: "event", method: "cross-instance-leak",
+        payload: `frame on instance #${this.profileCtx.instance} carries instance #${this.profileCtx.instance === 1 ? 2 : 1}'s marker`,
+        marker: "cross-instance-leak",
+        data: { receivedOn: this.profileCtx.instance },
+      }));
+    }
   }
 
-  async send(message: JSONRPCMessage): Promise<void> {
-    if (this.isEscaped?.()) {
-      const m = message as { method?: string };
-      log(this.tag({
-        ts: now(), dir: "error", kind: "event", method: "blocked-escaped-send",
-        payload: truncatePayload({ method: m.method }),
-      }));
-      return;
-    }
+  private observeOutgoing(message: JSONRPCMessage): void {
+    const instance = this.profileCtx?.instance ?? 1;
+    recordCassetteFrame(Boolean(this.cassetteOpts?.record), "host→app", instance, message);
     const m = message as { method?: string; id?: unknown; params?: unknown; result?: unknown; error?: unknown };
     const entry: LogEntry = {
       ts: now(),
@@ -344,9 +379,6 @@ class LoggingTransport implements Transport {
       entry.marker = "html-injected";
     } else if (m.method === undefined && this.initId !== null && m.id === this.initId) {
       entry.marker = "ui-initialize-response";
-      // An app that fires ui/notifications/initialized without awaiting this
-      // reply carries on through a rejection, so the error has to be carried
-      // to the checks or the run reads as a clean handshake.
       const err = m.error as { code?: number; message?: string } | undefined;
       if (err) {
         entry.method = "(ui/initialize REJECTED)";
@@ -361,11 +393,44 @@ class LoggingTransport implements Transport {
       }
     }
     log(this.tag(entry));
-    await this.inner.send(message);
+  }
+
+  async start(): Promise<void> {
+    this.wire.onclose = () => this.onclose?.();
+    this.wire.onerror = (error: Error) => {
+      log({ ts: now(), dir: "error", kind: "transport", method: "transport-error", payload: truncatePayload(error.message) });
+      this.onerror?.(error);
+    };
+    this.wire.onmessage = (message: JSONRPCMessage, extra?: unknown) => {
+      if (this.isEscaped?.()) {
+        const m = message as { method?: string; id?: unknown };
+        log(this.tag({
+          ts: now(), dir: "error", kind: "event", method: "blocked-escaped-message",
+          payload: truncatePayload({ method: m.method, id: m.id }),
+        }));
+        return;
+      }
+      this.observeIncoming(message);
+      this.onmessage?.(message, extra);
+    };
+    await this.wire.start();
+  }
+
+  async send(message: JSONRPCMessage): Promise<void> {
+    if (this.isEscaped?.()) {
+      const m = message as { method?: string };
+      log(this.tag({
+        ts: now(), dir: "error", kind: "event", method: "blocked-escaped-send",
+        payload: truncatePayload({ method: m.method }),
+      }));
+      return;
+    }
+    if (!this.faultManaged) this.observeOutgoing(message);
+    await this.wire.send(message);
   }
 
   async close(): Promise<void> {
-    await this.inner.close();
+    await this.wire.close();
   }
 }
 
@@ -498,7 +563,7 @@ async function main(): Promise<void> {
   // --- sandbox iframe (outer), served from a different origin
   const sandboxAttr = config.profile?.sandbox ?? "allow-scripts allow-same-origin allow-forms";
   const iframe = createSandboxIframe(config, sandboxAttr);
-  const proxyReady = waitForProxyReady(iframe, 1);
+  const proxyReady = waitForProxyReady(iframe, 1, Boolean(config.cassette?.record));
 
   document.getElementById("frameholder")!.appendChild(iframe);
   const token1 = mintSandboxToken();
@@ -544,6 +609,7 @@ async function main(): Promise<void> {
     new PostMessageTransport(win1, win1),
     profile ? { instance: 1, otherNonce: profile.instanceNonces[1] } : undefined,
     isEscaped1,
+    config.cassette,
   );
   await bridge.connect(transport);
 
@@ -602,11 +668,16 @@ function createSandboxIframe(config: HarnessConfig, sandboxAttr: string): HTMLIF
   return iframe;
 }
 
-function waitForProxyReady(iframe: HTMLIFrameElement, instance: number): Promise<void> {
+function waitForProxyReady(
+  iframe: HTMLIFrameElement,
+  instance: number,
+  recordFrames = false,
+): Promise<void> {
   return new Promise<void>((resolve) => {
     const listener = ({ source, data }: MessageEvent) => {
       if (source === iframe.contentWindow && data?.method === "ui/notifications/sandbox-proxy-ready") {
         window.removeEventListener("message", listener);
+        recordCassetteFrame(recordFrames, "app→host", instance, data);
         log({
           ts: now(), dir: "app→host", kind: "notif",
           method: "ui/notifications/sandbox-proxy-ready", payload: "{}",
@@ -797,7 +868,7 @@ async function mountSecondInstance(
   }
 
   const iframe2 = createSandboxIframe(config, profile.sandbox);
-  const proxyReady2 = waitForProxyReady(iframe2, 2);
+  const proxyReady2 = waitForProxyReady(iframe2, 2, Boolean(config.cassette?.record));
   document.getElementById("frameholder")!.appendChild(iframe2);
   const token2 = mintSandboxToken();
   const win2 = trackSandboxIframe(iframe2, 2, token2);
@@ -820,6 +891,7 @@ async function mountSecondInstance(
     new PostMessageTransport(win2, win2),
     { instance: 2, otherNonce: profile.instanceNonces[0] },
     isEscaped2,
+    config.cassette,
   );
   await bridge2.connect(transport2);
   await bridge2.sendSandboxResourceReady({

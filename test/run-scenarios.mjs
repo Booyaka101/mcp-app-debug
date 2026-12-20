@@ -7,7 +7,7 @@
  */
 import { spawn, execFile } from "node:child_process";
 import { existsSync, statSync } from "node:fs";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { request as httpRequest } from "node:http";
 import { tmpdir } from "node:os";
 import path from "node:path";
@@ -1116,31 +1116,139 @@ await profileCase("profile-all-aggregator-matrix", {
 });
 
 /**
- * Unit assertions for the checks 8-11 decision logic. Several branches (a
- * browser-level popup block vs a sandbox-level one, a second instance that
- * mounts but never handshakes) cannot be forced through a real browser
- * reliably, so they are asserted directly against synthetic state.
+ * Cassette record/replay + postMessage fault injection E2E scenarios.
  */
 {
+  const dir = await mkdtemp(path.join(tmpdir(), "mcp-app-debug-cassette-e2e-"));
+  const cassettePath = path.join(dir, "session.jsonl");
+  const server = spawnFixture(["test/broken-server.mjs", "ok", "3440"]);
+  try {
+    await waitForServer("http://localhost:3440/mcp");
+    const rec = await runCli([
+      "http://localhost:3440/mcp", "--json", "--timeout", "10", "--record", cassettePath,
+    ]);
+    assertReport("cassette-record", rec.code, rec.stdout, {
+      mustFail: [],
+      mustPass: ALL_SEVEN,
+    });
+    const raw = await readFile(cassettePath, "utf-8");
+    const lines = raw.trim().split("\n").map((l) => JSON.parse(l));
+    const mcpCount = lines.filter((l) => l.channel === "mcp").length;
+    const pmCount = lines.filter((l) => l.channel === "postMessage").length;
+    if (mcpCount === 0 || pmCount === 0) {
+      fail("cassette-record-contents", [`expected both mcp and postMessage entries, got mcp=${mcpCount}, postMessage=${pmCount}`]);
+    } else {
+      console.log(`ok   cassette-record-contents (${mcpCount} mcp, ${pmCount} postMessage entries)`);
+    }
+  } finally {
+    server.kill();
+  }
+
+  try {
+    // Replay completely offline (server is already terminated above).
+    const rep = await runCli(["--replay", cassettePath, "--json", "--timeout", "10"]);
+    assertReport("cassette-offline-replay", rep.code, rep.stdout, {
+      mustFail: [],
+      mustPass: ALL_SEVEN,
+    });
+
+    // Inject deterministic postMessage drop fault on ui/notifications/initialized offline.
+    const schedule = JSON.stringify([
+      { channel: "postMessage", dir: "app→host", method: "ui/notifications/initialized", action: "drop" },
+    ]);
+    const faulty = await runCli([
+      "--replay", cassettePath, "--json", "--timeout", "7", "--fault-schedule", schedule,
+    ]);
+    assertReport("cassette-replay-fault-drop-ready", faulty.code, faulty.stdout, {
+      mustFail: ["ui-ready"],
+      mustPass: ["resource-uri", "ui-initialize", "protocol-revision"],
+    });
+  } finally {
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+// CLI flag guard checks for --replay and --bisect
+{
+  const { code, stderr } = await runCli(["http://localhost:9/mcp", "--replay", "foo.json"]);
+  code === 2 && /--replay cannot be combined/.test(stderr)
+    ? console.log("ok   cli-replay-rejects-live-url (exit 2)")
+    : fail("cli-replay-rejects-live-url", [`expected exit 2 with error, got code=${code}, stderr=${stderr.slice(-200)}`]);
+}
+{
+  const { code, stderr } = await runCli(["http://localhost:9/mcp", "--bisect"]);
+  code === 2 && /--bisect requires --profile/.test(stderr)
+    ? console.log("ok   cli-bisect-requires-profile (exit 2)")
+    : fail("cli-bisect-requires-profile", [`expected exit 2 with error, got code=${code}, stderr=${stderr.slice(-200)}`]);
+}
+
+/**
+ * End-to-end host-knob bisection (ddmin) reusing a single Chromium context.
+ */
+{
+  const server = spawnFixture(["test/profile-server.mjs", "csp-origins", "3441"]);
+  try {
+    await waitForServer("http://localhost:3441/mcp");
+    const { code, stdout } = await runCli([
+      "http://localhost:3441/mcp", "--json", "--profile", "test/profiles/multi-knob-fault.json",
+      "--bisect", "--timeout", "12",
+    ]);
+    const problems = [];
+    let out;
+    try {
+      out = JSON.parse(stdout);
+    } catch {
+      problems.push(`no JSON on stdout (exit ${code}): ${stdout.slice(0, 300)}`);
+    }
+    if (out) {
+      if (out.verdict !== "APP-OK-HOST-SUSPECT") problems.push(`expected APP-OK-HOST-SUSPECT, got ${out.verdict}`);
+      if (code !== 1) problems.push(`expected exit 1 (blocking check 12), got ${code}`);
+      const b = out.bisection?.[0];
+      if (!b) problems.push("missing bisection[0] in JSON output");
+      else {
+        if (b.status !== "minimized") problems.push(`expected status minimized, got ${b.status}`);
+        if (b.totalKnobs !== 4) problems.push(`expected 4 candidate knobs, got ${b.totalKnobs}`);
+        const ids = b.minimalKnobs.map((k) => k.id);
+        if (JSON.stringify(ids) !== JSON.stringify(["appliesResourceCsp"])) {
+          problems.push(`expected minimalKnobs=["appliesResourceCsp"], got ${JSON.stringify(ids)}`);
+        }
+      }
+    }
+    problems.length
+      ? fail("profile-bisect-ddmin", problems)
+      : console.log(`ok   profile-bisect-ddmin (minimized 4 knobs -> appliesResourceCsp in ${out.bisection[0].evaluations} evals)`);
+  } finally {
+    server.kill();
+  }
+}
+
+/**
+ * Unit test suites (checks 8-12, cassette record/replay + faults, ddmin bisection).
+ */
+async function runUnitSuite(name, scriptPath) {
   const { code, stdout, stderr } = await new Promise((resolve) => {
     execFile(
       process.execPath,
-      ["--import", "tsx", "test/checks-unit.ts"],
+      ["--import", "tsx", scriptPath],
       { timeout: 120_000 },
       (err, stdout, stderr) => resolve({ code: err?.code ?? 0, stdout, stderr }),
     );
   });
   const passed = (stdout.match(/^ok {3}unit:/gm) ?? []).length;
   if (code !== 0 || passed === 0) {
-    fail("checks-unit", [
+    fail(name, [
       `unit suite exited ${code} with ${passed} assertion(s) passing`,
       (stdout + stderr).split("\n").filter((l) => l.startsWith("FAIL") || l.startsWith("   -")).join("\n     ") ||
         (stderr || stdout).slice(-400),
     ]);
   } else {
-    console.log(`ok   checks-unit (${passed} unit assertions)`);
+    console.log(`ok   ${name} (${passed} unit assertions)`);
   }
 }
+
+await runUnitSuite("checks-unit", "test/checks-unit.ts");
+await runUnitSuite("cassette-unit", "test/cassette-unit.ts");
+await runUnitSuite("bisect-unit", "test/bisect-unit.ts");
 
 console.log(failures ? `\n${failures} scenario(s) FAILED` : "\nall scenarios behaved as expected");
 process.exit(failures ? 1 : 0);

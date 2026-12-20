@@ -24,7 +24,7 @@ import {
   statelessConn,
   UI_EXTENSION_ID,
   withTimeout,
-  type ConnectTarget,
+  type LiveConnectTarget,
   type McpConn,
   type NegotiatedProtocol,
 } from "./connect.js";
@@ -58,7 +58,7 @@ const syntheticDiscover = (): DiscoverResult =>
  * the spec-required ttlMs/cacheScope fields (the client defaults them
  * silently) and to capture the exact error a non-implementing server returns.
  */
-async function rawDiscover(target: ConnectTarget): Promise<
+async function rawDiscover(target: LiveConnectTarget): Promise<
   { result?: Record<string, unknown>; error?: { code?: number; message?: string } } | undefined
 > {
   if (target.kind !== "http") return undefined;
@@ -99,7 +99,7 @@ async function rawDiscover(target: ConnectTarget): Promise<
 /** Negotiated details for a connection the v2 client established as "modern". */
 async function describeModern(
   client: { getDiscoverResult(): DiscoverResult | undefined },
-  target: ConnectTarget,
+  target: LiveConnectTarget,
 ): Promise<NegotiatedProtocol> {
   const discover = client.getDiscoverResult();
   const extensions =
@@ -136,7 +136,7 @@ async function describeModern(
  * still answer stateless 2026-07-28 requests. Verified with a real
  * tools/list before we commit to the verdict. */
 async function connectStatelessWithoutDiscover(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   log: (message: string) => void,
 ): Promise<McpConn> {
   const sc = await statelessClientConnect(target, {
@@ -184,7 +184,7 @@ function legacyNegotiated(
 }
 
 export async function negotiateConnection(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   protocol: ProtocolChoice,
   log: (message: string) => void,
 ): Promise<McpConn> {
@@ -196,7 +196,7 @@ export async function negotiateConnection(
 /* --------------------------------------------------------------- forced */
 
 async function connectForcedLegacy(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   log: (message: string) => void,
 ): Promise<McpConn> {
   log(`--protocol ${REVISION_LEGACY}: using the initialize handshake (server/discover not probed)`);
@@ -222,7 +222,7 @@ async function connectForcedLegacy(
 }
 
 async function connectForcedStateless(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   log: (message: string) => void,
 ): Promise<McpConn> {
   log(`--protocol ${REVISION_STATELESS}: probing server/discover (pinned; no legacy fallback)`);
@@ -261,7 +261,7 @@ async function connectForcedStateless(
 /* ------------------------------------------------------------------ auto */
 
 async function connectAuto(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   log: (message: string) => void,
 ): Promise<McpConn> {
   log(
