@@ -10,11 +10,31 @@ import {
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { Resource, Tool } from "@modelcontextprotocol/sdk/types.js";
 import { aggregatorConn, createAggregator, type Aggregator } from "./mcp/aggregator.js";
-import { targetLabel, type ConnectTarget, type McpConn } from "./mcp/connect.js";
+import {
+  loadCassette,
+  recordMcpConn,
+  replayMcpConn,
+  type CassetteMetadata,
+  type CassetteRecorder,
+  type FaultConfig,
+  type FaultEvent,
+} from "./mcp/cassette.js";
+import {
+  targetLabel,
+  type ConnectTarget,
+  type LiveConnectTarget,
+  type McpConn,
+} from "./mcp/connect.js";
 import { negotiateConnection, type ProtocolChoice } from "./mcp/negotiate.js";
 
-export { targetLabel, type ConnectTarget, type McpConn } from "./mcp/connect.js";
+export { targetLabel, type ConnectTarget, type LiveConnectTarget, type McpConn } from "./mcp/connect.js";
 export type { ProtocolChoice } from "./mcp/negotiate.js";
+
+export interface ConnectCassetteOptions {
+  recorder?: CassetteRecorder;
+  faults?: FaultConfig;
+  onFault?: (event: FaultEvent) => void;
+}
 
 export interface ServerConnection {
   mcp: McpConn;
@@ -25,6 +45,8 @@ export interface ServerConnection {
   resources: Map<string, Resource>;
   /** set when a tool-name rewrite is active; drives check 11 */
   aggregator?: Aggregator;
+  /** set when connected via offline cassette replay */
+  cassetteMetadata?: CassetteMetadata;
 }
 
 export async function connectToServer(
@@ -33,10 +55,36 @@ export async function connectToServer(
   log: (message: string) => void,
   /** rewrite every tool name to `<prefix><name>`, as a namespacing gateway does */
   aggregatorPrefix?: string,
+  cassetteOpts?: ConnectCassetteOptions,
 ): Promise<ServerConnection> {
-  let mcp = await negotiateConnection(target, protocol, log);
+  let mcp: McpConn;
+  let serverName: string;
+  let cassetteMetadata: CassetteMetadata | undefined;
 
-  const serverName = mcp.getServerVersion()?.name ?? targetLabel(target);
+  if (target.kind === "cassette") {
+    const cassette = await loadCassette(target.path);
+    cassetteMetadata = cassette.metadata;
+    mcp = replayMcpConn(cassette, {
+      faults: cassetteOpts?.faults,
+      onFault: cassetteOpts?.onFault,
+    });
+    serverName = cassette.metadata.serverName;
+    log(
+      `offline cassette replay: loaded ${cassette.entries.length} entry/entries from ${target.path} ` +
+        `(recorded server: ${cassette.metadata.serverName}, protocol ${cassette.metadata.negotiated.revision})`,
+    );
+  } else {
+    mcp = await negotiateConnection(target, protocol, log);
+    serverName = mcp.getServerVersion()?.name ?? targetLabel(target);
+    if (cassetteOpts?.recorder) {
+      cassetteOpts.recorder.setMetadata({
+        serverName,
+        serverLabel: targetLabel(target),
+      });
+      mcp = recordMcpConn(mcp, cassetteOpts.recorder);
+    }
+  }
+
   const toolsList = await mcp.listTools();
 
   let aggregator: Aggregator | undefined;
@@ -61,7 +109,15 @@ export async function connectToServer(
     // server has no resources capability — resource read will surface errors
   }
 
-  return { mcp, serverName, transportKind: mcp.transportKind, tools, resources, aggregator };
+  return {
+    mcp,
+    serverName,
+    transportKind: mcp.transportKind,
+    tools,
+    resources,
+    aggregator,
+    ...(cassetteMetadata ? { cassetteMetadata } : {}),
+  };
 }
 
 export interface UiTool {

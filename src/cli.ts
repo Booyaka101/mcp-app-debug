@@ -7,14 +7,33 @@
  * automated PASS/FAIL diagnostics. Speaks both the 2025-11-25 and the
  * stateless 2026-07-28 MCP revisions (auto-negotiated via server/discover).
  */
+import { readFile } from "node:fs/promises";
 import { Command, InvalidArgumentError } from "commander";
 import { runHostConformance } from "./fixture-server.js";
 import { runDebugHost } from "./host.js";
 import { DEFAULT_AGGREGATOR_PREFIX, UNKNOWN_NAMESPACE_CODE } from "./mcp/aggregator.js";
+import { hasActiveFaults, parseFaultSchedule, type FaultConfig } from "./mcp/cassette.js";
 import { runProfiled } from "./profile-run.js";
 import { PROFILE_NAMES } from "./profiles/index.js";
+import { CHECK_NUMBERS, type CheckResult } from "./types.js";
 
 const program = new Command();
+
+function parseRate(value: string): number {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n < 0 || n > 1) {
+    throw new InvalidArgumentError("must be a probability between 0 and 1");
+  }
+  return n;
+}
+
+function parseNonNegInt(value: string): number {
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 0) {
+    throw new InvalidArgumentError("must be a non-negative integer");
+  }
+  return n;
+}
 
 function collectHeader(value: string, previous: Record<string, string>): Record<string, string> {
   const idx = value.indexOf(":");
@@ -87,6 +106,26 @@ program
   .option("--screenshot <path>", "save a PNG of the debug window when checks complete")
   .option("--video <path>", "record the debug session to a .webm video file")
   .option("--log-file <path>", "write every protocol log entry as NDJSON (last line is the check report)")
+  .option("--record <path>", "record McpConn RPCs and host<->iframe postMessage frames to a portable cassette (.json or .jsonl)")
+  .option("--replay <path>", "replay a recorded cassette (.json or .jsonl) offline without connecting to a live server")
+  .option("--fault-seed <n>", "deterministic PRNG seed for fault injection during replay or live runs", parseNonNegInt)
+  .option("--fault-reorder <rate>", "out-of-order reorder fault probability (0..1)", parseRate)
+  .option("--fault-drop <rate>", "drop fault probability (0..1)", parseRate)
+  .option("--fault-duplicate <rate>", "duplicate fault probability (0..1)", parseRate)
+  .option("--fault-delay <rate>", "delay fault probability (0..1)", parseRate)
+  .option("--fault-max-delay <ms>", "maximum fault delay in ms (default: 50)", parseNonNegInt)
+  .option("--fault-schedule <json-or-path>", "explicit deterministic fault schedule as a JSON array or path to a .json file")
+  .option("--bisect", "with --profile, bisect host knobs via delta debugging (ddmin) to find the minimal breaking knob set")
+  .option(
+    "--bisect-check <id>",
+    "restrict --bisect to a single failing check id (e.g. tool-result-redelivery, resource-csp-effective)",
+    (value: string) => {
+      if (!(value in CHECK_NUMBERS)) {
+        throw new InvalidArgumentError(`unknown check id "${value}"; valid ids: ${Object.keys(CHECK_NUMBERS).join(", ")}`);
+      }
+      return value as CheckResult["id"];
+    },
+  )
   .addHelpText(
     "after",
     `
@@ -136,6 +175,9 @@ Examples:
   npx mcp-app-debug http://localhost:3001/mcp --protocol 2026-07-28
   npx mcp-app-debug --header "Authorization: Bearer $TOKEN" https://api.example.com/mcp
   npx mcp-app-debug --stdio -- npx -y @acme/my-mcp-server
+  npx mcp-app-debug http://localhost:3001/mcp --record session.jsonl
+  npx mcp-app-debug --replay session.jsonl --fault-seed 42 --fault-reorder 0.5 --json
+  npx mcp-app-debug http://localhost:3001/mcp --profile claude-web --bisect --json
 `,
   )
   .action(async (target: string[], options) => {
@@ -152,13 +194,18 @@ Examples:
     };
 
     let connect;
-    if (options.stdio) {
+    if (options.replay) {
+      if (options.stdio || target.length > 0) {
+        fail("error: --replay cannot be combined with a live server URL or --stdio");
+      }
+      connect = { kind: "cassette" as const, path: String(options.replay) };
+    } else if (options.stdio) {
       if (target.length === 0) {
         fail("error: --stdio requires a server command, e.g. mcp-app-debug --stdio -- npx -y my-server");
       }
       connect = { kind: "stdio" as const, command: target[0], args: target.slice(1) };
     } else {
-      if (target.length === 0) fail("error: missing server URL (or use --stdio -- <command>)");
+      if (target.length === 0) fail("error: missing server URL (or use --stdio -- <command>, or --replay <cassette>)");
       if (target.length > 1) {
         fail(
           `error: expected one server URL, got ${target.length} arguments ` +
@@ -202,6 +249,32 @@ Examples:
       }
     }
 
+    if ((options.bisect || options.bisectCheck) && !options.profile) {
+      fail("error: --bisect requires --profile <name|path|all>");
+    }
+
+    let faultSchedule;
+    if (options.faultSchedule !== undefined) {
+      const rawArg = String(options.faultSchedule).trim();
+      try {
+        const rawJson = rawArg.startsWith("[") ? rawArg : await readFile(rawArg, "utf-8");
+        faultSchedule = parseFaultSchedule(rawJson, rawArg.startsWith("[") ? "--fault-schedule" : `"${rawArg}"`);
+      } catch (e) {
+        fail(`error: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+
+    const candidateFaults: FaultConfig = {
+      ...(options.faultSeed !== undefined ? { seed: options.faultSeed } : {}),
+      ...(options.faultReorder !== undefined ? { reorderRate: options.faultReorder } : {}),
+      ...(options.faultDrop !== undefined ? { dropRate: options.faultDrop } : {}),
+      ...(options.faultDuplicate !== undefined ? { duplicateRate: options.faultDuplicate } : {}),
+      ...(options.faultDelay !== undefined ? { delayRate: options.faultDelay } : {}),
+      ...(options.faultMaxDelay !== undefined ? { maxDelayMs: options.faultMaxDelay } : {}),
+      ...(faultSchedule ? { schedule: faultSchedule } : {}),
+    };
+    const faultConfig = hasActiveFaults(candidateFaults) ? candidateFaults : undefined;
+
     let aggregatorPrefix: string | undefined;
     if (options.aggregator !== undefined) {
       aggregatorPrefix =
@@ -228,9 +301,17 @@ Examples:
       screenshot: options.screenshot,
       video: options.video,
       logFile: options.logFile,
+      recordCassette: options.record,
+      faultConfig,
     };
     const exitCode = options.profile
-      ? await runProfiled(hostOpts, options.profile)
+      ? await runProfiled(
+          hostOpts,
+          options.profile,
+          options.bisect || options.bisectCheck
+            ? { enabled: true, checkId: options.bisectCheck }
+            : undefined,
+        )
       : await runDebugHost(hostOpts);
     process.exitCode = exitCode;
     // Flush stdout before hard exit — on Windows, process.exit() truncates

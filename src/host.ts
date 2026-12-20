@@ -11,7 +11,7 @@ import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { randomBytes } from "node:crypto";
-import { chromium, type Browser, type Frame, type Page } from "playwright";
+import { chromium, type Browser, type BrowserContext, type Frame, type Page } from "playwright";
 import { ToolSchema } from "@modelcontextprotocol/core";
 import {
   buildReport,
@@ -30,6 +30,13 @@ import {
 } from "./csp.js";
 import { PROBE_RESOURCE_URI } from "./host-checks.js";
 import { isUnknownNamespaceError, UNKNOWN_NAMESPACE_CODE } from "./mcp/aggregator.js";
+import {
+  CassetteRecorder,
+  hasActiveFaults,
+  type FaultConfig,
+  type FaultEvent,
+  type PostMessageDirection,
+} from "./mcp/cassette.js";
 import { callToolWithId } from "./mcp/connect.js";
 import type { ProfileDescriptor } from "./profiles/index.js";
 import {
@@ -66,6 +73,12 @@ export interface HostOptions {
   /** tool-name rewrite prefix (--aggregator, or a descriptor's
    * toolNameRewrite) — enables check 11 */
   aggregatorPrefix?: string;
+  /** write recorded McpConn + postMessage cassette to this JSON or JSONL path */
+  recordCassette?: string;
+  /** deterministic fault injection config for McpConn and postMessage lanes */
+  faultConfig?: FaultConfig;
+  /** reuse an existing Playwright BrowserContext (e.g. during ddmin bisection) */
+  sharedContext?: BrowserContext;
 }
 
 export type ScanOutcome =
@@ -92,12 +105,14 @@ function printEntry(entry: LogEntry): void {
   process.stderr.write(`  ${color(90, ts)} ${fmt(head)} ${color(90, entry.payload ?? "")}\n`);
 }
 
+export const DEFAULT_VIEWPORT = { width: 1440, height: 900 };
+
 /**
  * Launch Chromium; on the "browser not downloaded" first-run error, run
  * Playwright's own installer and retry once. Installer output goes to stderr
  * so --json stdout stays machine-parseable.
  */
-async function launchChromium(headless: boolean): Promise<Browser> {
+export async function launchChromium(headless: boolean): Promise<Browser> {
   try {
     return await chromium.launch({ headless });
   } catch (e) {
@@ -161,6 +176,23 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     backlog.push(entry);
   };
   let nodeEpoch = Date.now();
+  const recorder = opts.recordCassette
+    ? new CassetteRecorder({
+        serverLabel,
+        mode: opts.mode,
+        ...(opts.profile ? { profile: opts.profile.name } : {}),
+      })
+    : undefined;
+
+  const logMcpFault = (ev: FaultEvent) => {
+    early({
+      ts: Math.max(0, Date.now() - nodeEpoch),
+      dir: "event",
+      kind: "event",
+      method: "fault-injected",
+      payload: truncatePayload(`mcp ${ev.method ?? "(call)"} -> ${ev.action} (${ev.detail})`),
+    });
+  };
 
   /* ---- 1. connect to the MCP server (Node side), negotiating the revision */
   process.stderr.write(`\nmcp-app-debug — connecting to ${serverLabel}\n\n`);
@@ -172,10 +204,20 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
       (message) =>
         early({ ts: 0, dir: "server", kind: "event", method: "negotiate", payload: message }),
       opts.aggregatorPrefix,
+      recorder || hasActiveFaults(opts.faultConfig)
+        ? {
+            recorder,
+            faults: opts.faultConfig,
+            onFault: logMcpFault,
+          }
+        : undefined,
     );
   } catch (e) {
     process.stderr.write(`${color(31, "x connection failed:")} ${e instanceof Error ? e.message : e}\n`);
     return { kind: "error", code: 2 };
+  }
+  if (!state.serverEndpoint && conn.cassetteMetadata && /^https?:\/\//i.test(conn.cassetteMetadata.serverLabel)) {
+    state.serverEndpoint = conn.cassetteMetadata.serverLabel;
   }
   state.negotiated = conn.mcp.negotiated;
   early({
@@ -265,6 +307,9 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     process.stderr.write(`${color(31, "x")} --args is not valid JSON: ${e}\n`);
     return { kind: "error", code: 2 };
   }
+  if (recorder) {
+    recorder.setMetadata({ toolName: tool.name, toolArgs });
+  }
 
   /* ---- 4. local servers (host + sandbox on distinct origins) */
   const webDir = new URL("./web/", import.meta.url);
@@ -339,6 +384,14 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     };
   }
 
+  const cassetteConfig =
+    recorder || hasActiveFaults(opts.faultConfig)
+      ? {
+          ...(recorder ? { record: true } : {}),
+          ...(hasActiveFaults(opts.faultConfig) ? { faults: opts.faultConfig } : {}),
+        }
+      : undefined;
+
   const config: HarnessConfig = {
     serverUrl: serverLabel,
     serverName: conn.serverName,
@@ -348,6 +401,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     // Validate legacy SDK tools against the schema required by the v2 bridge.
     toolDefinition: ToolSchema.parse(tool),
     aggregatorPrefix: conn.aggregator?.prefix,
+    ...(cassetteConfig ? { cassette: cassetteConfig } : {}),
     mode: opts.mode,
     modeNote: opts.modeNote,
     profile: profileConfig,
@@ -383,31 +437,35 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
   hostOriginForCsp = host.origin;
 
   /* ---- 5. Playwright */
-  let browser: Browser;
-  try {
-    browser = await launchChromium(opts.headless);
-  } catch (e) {
-    process.stderr.write(
-      `${color(31, "x could not launch Chromium:")} ${e instanceof Error ? e.message : e}\n` +
-        `  Try manually: ${color(36, "npx playwright install chromium")}\n`,
-    );
-    sandbox.server.close();
-    host.server.close();
-    return { kind: "error", code: 2 };
-  }
-  const viewport = { width: 1440, height: 900 };
+  let browser: Browser | undefined;
+  const viewport = DEFAULT_VIEWPORT;
   let videoTmpDir: string | undefined;
   let videoContext: Awaited<ReturnType<Browser["newContext"]>> | undefined;
   let page: Page;
-  if (opts.video) {
-    videoTmpDir = await mkdtemp(path.join(tmpdir(), "mcp-app-debug-video-"));
-    videoContext = await browser.newContext({
-      viewport,
-      recordVideo: { dir: videoTmpDir, size: viewport },
-    });
-    page = await videoContext.newPage();
+  if (opts.sharedContext && !opts.video) {
+    page = await opts.sharedContext.newPage();
   } else {
-    page = await browser.newPage({ viewport });
+    try {
+      browser = await launchChromium(opts.headless);
+    } catch (e) {
+      process.stderr.write(
+        `${color(31, "x could not launch Chromium:")} ${e instanceof Error ? e.message : e}\n` +
+          `  Try manually: ${color(36, "npx playwright install chromium")}\n`,
+      );
+      sandbox.server.close();
+      host.server.close();
+      return { kind: "error", code: 2 };
+    }
+    if (opts.video) {
+      videoTmpDir = await mkdtemp(path.join(tmpdir(), "mcp-app-debug-video-"));
+      videoContext = await browser.newContext({
+        viewport,
+        recordVideo: { dir: videoTmpDir, size: viewport },
+      });
+      page = await videoContext.newPage();
+    } else {
+      page = await browser.newPage({ viewport });
+    }
   }
 
   let pageClosed = false;
@@ -588,6 +646,16 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
         .finally(() => maybeNavProbe());
     }, 1500);
   };
+
+  if (recorder) {
+    await page.exposeBinding(
+      "__mcpCassetteFrame",
+      (source, frame: { dir: PostMessageDirection; instance: number; message: unknown }) => {
+        if (source.frame !== page.mainFrame()) return;
+        recorder.recordPostMessage(frame.dir, frame.message, frame.instance ?? 1);
+      },
+    );
+  }
 
   // page -> node: protocol log entries (also markers for checks)
   await page.exposeBinding("__mcpLog", (source, entry: LogEntry) => {
@@ -931,8 +999,24 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
       }
     }
   }
-  await browser.close().catch(() => {});
+  if (browser) {
+    await browser.close().catch(() => {});
+  } else {
+    await page.close().catch(() => {});
+  }
   if (videoTmpDir) await rm(videoTmpDir, { recursive: true, force: true }).catch(() => {});
+
+  if (recorder && opts.recordCassette) {
+    try {
+      await recorder.save(opts.recordCassette);
+      const saved = recorder.toCassette();
+      process.stderr.write(
+        `cassette saved: ${opts.recordCassette} (${saved.entries.length} entries)\n`,
+      );
+    } catch (e) {
+      process.stderr.write(`cassette write failed: ${e}\n`);
+    }
+  }
 
   if (opts.logFile) {
     try {

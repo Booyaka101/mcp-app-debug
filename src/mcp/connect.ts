@@ -35,22 +35,29 @@ export const REVISION_LEGACY = "2025-11-25";
 export const UI_EXTENSION_ID = "io.modelcontextprotocol/ui";
 export const RESOURCE_MIME = "text/html;profile=mcp-app";
 
-export const IMPLEMENTATION = { name: "mcp-app-debug", version: __APP_VERSION__ };
+export const IMPLEMENTATION = {
+  name: "mcp-app-debug",
+  version: typeof __APP_VERSION__ === "string" ? __APP_VERSION__ : "dev",
+};
 const CONNECT_TIMEOUT_MS = 30_000;
 /** server/discover probe budget — stdio servers that crash on unknown
  * pre-initialize requests are indistinguishable from slow ones, so the probe
  * is time-boxed and a timeout is treated as a legacy verdict (on stdio). */
 export const DISCOVER_PROBE_TIMEOUT_MS = 5_000;
 
-export type ConnectTarget =
+export type LiveConnectTarget =
   | { kind: "http"; url: string; headers: Record<string, string> }
   | { kind: "stdio"; command: string; args: string[] };
 
+export type ConnectTarget =
+  | LiveConnectTarget
+  | { kind: "cassette"; path: string };
+
 /** Display string used in logs and the report's `server` field. */
 export function targetLabel(target: ConnectTarget): string {
-  return target.kind === "http"
-    ? target.url
-    : `stdio: ${[target.command, ...target.args].join(" ")}`;
+  if (target.kind === "http") return target.url;
+  if (target.kind === "cassette") return `cassette: ${target.path}`;
+  return `stdio: ${[target.command, ...target.args].join(" ")}`;
 }
 
 export interface NegotiatedProtocol {
@@ -101,6 +108,16 @@ interface SendingTransport {
 const toolCallIdBox = new AsyncLocalStorage<{ id?: string | number }>();
 
 /**
+ * Record the JSON-RPC request id for the active `callToolWithId` invocation.
+ * Used both by the live transport tap and by offline cassette replay so
+ * `hostContext.toolInfo.id` stays deterministic without a live socket.
+ */
+export function reportToolCallId(id: string | number): void {
+  const box = toolCallIdBox.getStore();
+  if (box) box.id = id;
+}
+
+/**
  * Watch a transport's outgoing frames for tools/call request ids. Wrapping
  * `send` is the only place the id is visible: both clients mint it inside
  * `request()` and neither returns it.
@@ -110,8 +127,7 @@ function tapToolCallIds<T>(transport: T): T {
   const inner = t.send.bind(t);
   t.send = (message: unknown, options?: unknown) => {
     const m = message as { method?: string; id?: string | number };
-    const box = toolCallIdBox.getStore();
-    if (box && m?.method === "tools/call" && m.id !== undefined) box.id = m.id;
+    if (m?.method === "tools/call" && m.id !== undefined) reportToolCallId(m.id);
     return inner(message, options);
   };
   return t;
@@ -162,7 +178,7 @@ export function withTimeout<T>(
  * transport logic mcp-app-debug has always used.
  */
 export async function legacyConnect(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   negotiated: NegotiatedProtocol,
 ): Promise<McpConn> {
   let client: LegacyClient;
@@ -290,7 +306,7 @@ export interface StatelessConnection {
  * legacyConnect so the legacy path stays on SDK v1).
  */
 export async function statelessClientConnect(
-  target: ConnectTarget,
+  target: LiveConnectTarget,
   opts: StatelessConnectOptions = {},
 ): Promise<StatelessConnection> {
   const client = new StatelessClient(IMPLEMENTATION, {

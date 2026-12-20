@@ -1,6 +1,7 @@
 /**
  * Shared types between the Node CLI/harness and the browser-side host page.
  */
+import type { FaultConfig } from "./cassette-types.js";
 import type { CspProbeTarget } from "./csp.js";
 import type { Tool } from "@modelcontextprotocol/client";
 
@@ -74,6 +75,11 @@ export interface HarnessConfig {
   /** set only under --aggregator (or a descriptor's toolNameRewrite) — the
    * page shows the check 11 chip when it is present */
   aggregatorPrefix?: string;
+  /** set when recording postMessage frames or injecting postMessage faults */
+  cassette?: {
+    record?: boolean;
+    faults?: FaultConfig;
+  };
 }
 
 /** The slice of an active profile descriptor the host page needs. */

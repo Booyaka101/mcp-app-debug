@@ -1,0 +1,19 @@
+{
+  "name": "multi-knob-fault",
+  "description": "Test fixture combining multiple harmless host-knob changes with appliesResourceCsp=false so ddmin bisection isolates the minimal breaking knob.",
+  "sandboxTokens": ["allow-scripts", "allow-same-origin", "allow-forms"],
+  "csp": {
+    "frameAncestors": "'self'",
+    "scriptSrc": "'self' 'unsafe-inline' blob: data:",
+    "defaultSrc": "'self' 'unsafe-inline'",
+    "objectSrc": "'none'"
+  },
+  "popupsAllowed": false,
+  "redeliversToolResult": true,
+  "maxConcurrentInstances": 1,
+  "honoursUiDomain": false,
+  "appliesResourceCsp": false,
+  "sources": [
+    "https://github.com/modelcontextprotocol/ext-apps/issues/761"
+  ]
+}

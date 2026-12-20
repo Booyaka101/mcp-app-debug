@@ -5,8 +5,23 @@
  * profile points at the host (APP-OK-HOST-SUSPECT).
  */
 import path from "node:path";
+import type { Browser, BrowserContext } from "playwright";
+import {
+  applyKnobChanges,
+  bisectProfileKnobs,
+  ddmin,
+  diffProfileKnobs,
+  type BisectProfileOptions,
+  type BisectStepInfo,
+  type DdminResult,
+  type DdminTraceEntry,
+  type HostKnobChange,
+  type HostKnobSummary,
+  type ProfileBisectionResult,
+  type ProfileEvaluator,
+} from "./bisect.js";
 import { statusOf } from "./checks.js";
-import { runScanOnce, type HostOptions } from "./host.js";
+import { DEFAULT_VIEWPORT, launchChromium, runScanOnce, type HostOptions } from "./host.js";
 import {
   isBuiltinProfile,
   loadProfile,
@@ -14,6 +29,26 @@ import {
   type ProfileDescriptor,
 } from "./profiles/index.js";
 import { CHECK_NUMBERS, type CheckReport, type CheckResult, type LogEntry } from "./types.js";
+
+export {
+  applyKnobChanges,
+  bisectProfileKnobs,
+  ddmin,
+  diffProfileKnobs,
+  type BisectProfileOptions,
+  type BisectStepInfo,
+  type DdminResult,
+  type DdminTraceEntry,
+  type HostKnobChange,
+  type HostKnobSummary,
+  type ProfileBisectionResult,
+  type ProfileEvaluator,
+};
+
+export interface BisectRunOptions {
+  enabled?: boolean;
+  checkId?: CheckResult["id"];
+}
 
 export type Verdict = "APP-FAULT" | "APP-OK-HOST-SUSPECT" | "APP-OK";
 
@@ -219,7 +254,24 @@ function buildEvidence(results: ProfileRunResult[]): Array<{
   return evidence;
 }
 
-export async function runProfiled(base: HostOptions, profileArg: string): Promise<number> {
+function printBisectionResults(results: readonly ProfileBisectionResult[]): void {
+  if (results.length === 0) return;
+  process.stdout.write("\nHost-knob bisection (ddmin)\n");
+  for (const r of results) {
+    process.stdout.write(`  ${r.baselineName} -> ${r.targetName}: ${r.summary}\n`);
+    for (const knob of r.minimalKnobs) {
+      process.stdout.write(
+        `    - ${knob.id}: ${JSON.stringify(knob.baselineValue)} -> ${JSON.stringify(knob.targetValue)} (${knob.label})\n`,
+      );
+    }
+  }
+}
+
+export async function runProfiled(
+  base: HostOptions,
+  profileArg: string,
+  bisectOpts?: BisectRunOptions,
+): Promise<number> {
   let descriptors: ProfileDescriptor[];
   try {
     descriptors = await resolveProfiles(profileArg);
@@ -228,40 +280,115 @@ export async function runProfiled(base: HostOptions, profileArg: string): Promis
     return 2;
   }
 
-  const results: ProfileRunResult[] = [];
-  for (const descriptor of descriptors) {
-    process.stderr.write(`\n${color(36, `── profile: ${descriptor.name} ──`)}\n`);
-    const multi = descriptors.length > 1;
-    const out = await runScanOnce({
-      ...base,
-      profile: descriptor,
-      // a descriptor that models an aggregating host overrides the flag
-      aggregatorPrefix: descriptor.toolNameRewrite ?? base.aggregatorPrefix,
-      video: base.video && multi ? suffixPath(base.video, descriptor.name) : base.video,
-      screenshot:
-        base.screenshot && multi ? suffixPath(base.screenshot, descriptor.name) : base.screenshot,
-      logFile: base.logFile && multi ? suffixPath(base.logFile, descriptor.name) : base.logFile,
-    });
-    if (out.kind === "error") return out.code;
-    results.push({ name: descriptor.name, report: out.report, entries: out.entries });
-    if (!base.json) printProfileReport(results[results.length - 1]);
+  let sharedBrowser: Browser | undefined;
+  let sharedContext: BrowserContext | undefined;
+  if (bisectOpts?.enabled && !base.sharedContext) {
+    try {
+      sharedBrowser = await launchChromium(base.headless);
+      sharedContext = await sharedBrowser.newContext({ viewport: DEFAULT_VIEWPORT });
+    } catch (e) {
+      process.stderr.write(`error: could not launch Chromium: ${e instanceof Error ? e.message : e}\n`);
+      return 2;
+    }
   }
+  const activeSharedContext = base.sharedContext ?? sharedContext;
 
-  const matrix = buildMatrix(results);
-  const { verdict, line } = computeVerdict(results);
+  try {
+    const results: ProfileRunResult[] = [];
+    for (const descriptor of descriptors) {
+      process.stderr.write(`\n${color(36, `── profile: ${descriptor.name} ──`)}\n`);
+      const multi = descriptors.length > 1;
+      const out = await runScanOnce({
+        ...base,
+        profile: descriptor,
+        // a descriptor that models an aggregating host overrides the flag
+        aggregatorPrefix: descriptor.toolNameRewrite ?? base.aggregatorPrefix,
+        sharedContext: base.video ? undefined : activeSharedContext,
+        video: base.video && multi ? suffixPath(base.video, descriptor.name) : base.video,
+        screenshot:
+          base.screenshot && multi ? suffixPath(base.screenshot, descriptor.name) : base.screenshot,
+        logFile: base.logFile && multi ? suffixPath(base.logFile, descriptor.name) : base.logFile,
+        recordCassette:
+          base.recordCassette && multi
+            ? suffixPath(base.recordCassette, descriptor.name)
+            : base.recordCassette,
+      });
+      if (out.kind === "error") return out.code;
+      results.push({ name: descriptor.name, report: out.report, entries: out.entries });
+      if (!base.json) printProfileReport(results[results.length - 1]);
+    }
 
-  if (base.json) {
-    process.stdout.write(
-      JSON.stringify({ verdict, profile: profileArg, matrix, evidence: buildEvidence(results) }) + "\n",
+    const matrix = buildMatrix(results);
+    const { verdict, line } = computeVerdict(results);
+
+    let bisection: ProfileBisectionResult[] | undefined;
+    if (bisectOpts?.enabled) {
+      bisection = [];
+      const specIdx = descriptors.findIndex((d) => d.name === "spec");
+      const baseIdx = specIdx >= 0 ? specIdx : 0;
+      const baselineDescriptor = descriptors[baseIdx];
+      const baselineResult = results[baseIdx];
+      const evaluateCandidate: ProfileEvaluator = async (candidate) => {
+        const out = await runScanOnce({
+          ...base,
+          profile: candidate,
+          aggregatorPrefix: candidate.toolNameRewrite ?? base.aggregatorPrefix,
+          sharedContext: activeSharedContext,
+          video: undefined,
+          screenshot: undefined,
+          logFile: undefined,
+          recordCassette: undefined,
+        });
+        return out.kind === "report" ? out.report : null;
+      };
+
+      for (let i = 0; i < descriptors.length; i++) {
+        if (i === baseIdx) continue;
+        const targetDescriptor = descriptors[i];
+        const targetResult = results[i];
+        process.stderr.write(
+          `\n${color(36, `── bisect: ${baselineDescriptor.name} -> ${targetDescriptor.name} (ddmin) ──`)}\n`,
+        );
+        const res = await bisectProfileKnobs({
+          baseline: baselineDescriptor,
+          target: targetDescriptor,
+          baselineReport: baselineResult.report,
+          targetReport: targetResult.report,
+          checkId: bisectOpts.checkId,
+          evaluate: evaluateCandidate,
+          onStep: (step) => {
+            process.stderr.write(
+              `  ddmin step ${step.step}: [${step.knobIds.join(", ")}] -> ${step.reproduced ? "REPRODUCED" : "PASS"}\n`,
+            );
+          },
+        });
+        bisection.push(res);
+      }
+    }
+
+    if (base.json) {
+      process.stdout.write(
+        JSON.stringify({
+          verdict,
+          profile: profileArg,
+          matrix,
+          evidence: buildEvidence(results),
+          ...(bisection !== undefined ? { bisection } : {}),
+        }) + "\n",
+      );
+    } else {
+      if (results.length > 1) printMatrix(results, matrix);
+      if (bisection) printBisectionResults(bisection);
+      process.stdout.write(`\n${line}\n`);
+    }
+    // A blocking check is one where the app is correct and still does not work on
+    // this host (check 12 under a profile that drops _meta.ui.csp).
+    const blocked = results.some((r) =>
+      r.report.checks.some((c) => c.blocking && statusOf(c) === "fail"),
     );
-  } else {
-    if (results.length > 1) printMatrix(results, matrix);
-    process.stdout.write(`\n${line}\n`);
+    return verdict === "APP-FAULT" || blocked ? 1 : 0;
+  } finally {
+    if (sharedContext) await sharedContext.close().catch(() => {});
+    if (sharedBrowser) await sharedBrowser.close().catch(() => {});
   }
-  // A blocking check is one where the app is correct and still does not work on
-  // this host (check 12 under a profile that drops _meta.ui.csp).
-  const blocked = results.some((r) =>
-    r.report.checks.some((c) => c.blocking && statusOf(c) === "fail"),
-  );
-  return verdict === "APP-FAULT" || blocked ? 1 : 0;
 }
