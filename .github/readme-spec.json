@@ -1,0 +1,69 @@
+{
+  "title": "mcp-app-debug",
+  "repo_slug": "mcp-app-debug",
+  "category": "MCP / DIAGNOSTICS",
+  "meta_right": "v0.11.0 · TYPESCRIPT · MIT",
+  "tagline": "Local debug host for MCP Apps with live postMessage tracing and automated checks.",
+  "schematic": "web",
+  "status": "ok",
+  "metrics": [
+    ["Server Checks", "8 default / 13 max"],
+    ["Host Mode", "7 checks + escape"],
+    ["MCP Revisions", "2025-11 / 2026-07"],
+    ["npm Downloads", "319 / wk"]
+  ],
+  "buttons": [
+    {"label": "INSTALL VIA NPX", "primary": true},
+    {"label": "DIAGNOSTICS"},
+    {"label": "RELEASE v0.11.0"}
+  ],
+  "pipeline": [
+    {
+      "title": "Connect",
+      "lines": ["auto-detect revision", "HTTP, SSE, or stdio"]
+    },
+    {
+      "title": "Sandbox",
+      "lines": ["double-iframe + CSP", "separate origin relay"]
+    },
+    {
+      "title": "Trace",
+      "lines": ["AppBridge + postMessage", "cassette record/replay"],
+      "accent": true
+    },
+    {
+      "title": "Diagnose",
+      "lines": ["8-13 server checks", "7-8 host-mode checks"]
+    },
+    {
+      "title": "Verdict",
+      "lines": ["APP-FAULT / HOST-SIDE", "ddmin knob bisection"]
+    }
+  ],
+  "telemetry_chart": {
+    "subtitle": "V0.11.0 / VERIFIED COVERAGE",
+    "rows": [
+      {"label": "Server scan checks", "pct": 1.0, "value": "8 core / 13 max", "tone": "accent"},
+      {"label": "Host conformance", "pct": 0.62, "value": "7 core + nav-escape", "tone": "forest"},
+      {"label": "Host profiles", "pct": 0.38, "value": "5 built-in JSON", "tone": "neutral"},
+      {"label": "Unit assertions", "pct": 0.92, "value": "149 across 3 suites", "tone": "forest"}
+    ]
+  },
+  "demo": {
+    "title": "mcp-app-debug · bash",
+    "lines": [
+      {"kind": "cmd", "text": "npx mcp-app-debug http://localhost:3001/mcp"},
+      {"kind": "ok", "text": "  PASS  ui:// resource resolves        ui://get-time/mcp-app.html (530170 bytes)"},
+      {"kind": "ok", "text": "  PASS  CSP permits embedding & assets no violations; no frame-ancestors restrictions"},
+      {"kind": "ok", "text": "  PASS  ui/initialize handshake        completed in 46 ms"},
+      {"kind": "ok", "text": "  PASS  ui/ready notification          app signaled ready in 51 ms"},
+      {"kind": "ok", "text": "  PASS  app-initiated tools/call       app called \"get-time\" -> non-error result"},
+      {"kind": "accent", "text": "  8/8 checks passed OK  (2025-11-25 via initialize; io.modelcontextprotocol/ui declared)"}
+    ]
+  },
+  "telemetry": {
+    "github_release": true,
+    "npm": "mcp-app-debug",
+    "downloads_metric_index": 3
+  }
+}
