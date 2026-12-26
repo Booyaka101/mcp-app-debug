@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.11.1 (2026-12-26)
+
+### Changed
+
+- Updated dependencies via Dependabot: `@modelcontextprotocol/client` (`2.5.0` -> `2.6.0`), `@modelcontextprotocol/core` (`2.5.0` -> `2.6.0` in lockfile), `@modelcontextprotocol/ext-apps` (`2.1.0` -> `2.2.0`), `@modelcontextprotocol/sdk` (`1.32.2` -> `1.32.3`), `playwright` (`1.66.0` -> `1.66.1`), `tsx` (`4.23.15` -> `4.23.16`), and `typescript` (`7.0.2` -> `7.1.2`) in #50, plus `hono` (`4.13.16` -> `4.13.28` in lockfile) in #51.
+- Updated `README.md` to the Booyaka Instrument kit with animated light/dark SVG assets and added `.github/workflows/readme-telemetry.yml`.
+
 ## 0.11.0 (2026-12-20)
 
 ### Added
