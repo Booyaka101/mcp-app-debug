@@ -2,7 +2,7 @@
   "title": "mcp-app-debug",
   "repo_slug": "mcp-app-debug",
   "category": "MCP / DIAGNOSTICS",
-  "meta_right": "v0.11.0 · TYPESCRIPT · MIT",
+  "meta_right": "v0.11.1 · TYPESCRIPT · MIT",
   "tagline": "Local debug host for MCP Apps with live postMessage tracing and automated checks.",
   "schematic": "web",
   "status": "ok",
@@ -15,7 +15,7 @@
   "buttons": [
     {"label": "INSTALL VIA NPX", "primary": true},
     {"label": "DIAGNOSTICS"},
-    {"label": "RELEASE v0.11.0"}
+    {"label": "RELEASE v0.11.1"}
   ],
   "pipeline": [
     {
