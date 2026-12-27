@@ -15,10 +15,10 @@
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" />
     <img alt="DIAGNOSTICS" src=".github/assets/btn-2-light.svg" height="34" />
   </picture></a>&nbsp;&nbsp;
-  <a href="https://github.com/Booyaka101/mcp-app-debug/releases/tag/v0.11.0"><picture>
+  <a href="https://github.com/Booyaka101/mcp-app-debug/releases/tag/v0.11.1"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-    <img alt="RELEASE v0.11.0" src=".github/assets/btn-3-light.svg" height="34" />
+    <img alt="RELEASE v0.11.1" src=".github/assets/btn-3-light.svg" height="34" />
   </picture></a>
 </p>
 
