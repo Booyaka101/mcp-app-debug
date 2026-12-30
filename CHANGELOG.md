@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.11.2 (2026-12-30)
+
+### Fixed
+
+- Validated incoming `postMessage` response IDs (`typeof d.id === "number"`) and pending callbacks (`typeof r === "function"`) in `src/app/probe.html` before invoking the stored resolver.
+
 ## 0.11.1 (2026-12-26)
 
 ### Changed
