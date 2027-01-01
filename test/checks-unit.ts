@@ -751,6 +751,139 @@ assertHostCheck(
   "did not settle",
 );
 
+/* ------------------------------------------- 14 ui-metadata-v220 */
+
+coreCheck("14 passes on empty v2.2.0 metadata", {}, "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
+
+coreCheck("14 passes on compliant v2.2.0 tool and resource metadata",
+  {
+    toolMeta: {
+      ui: {
+        resourceUri: "ui://app/index.html",
+        visibility: ["model", "app"],
+        entrypoints: [{ type: "global" }, { type: "thread" }, { type: "com.example/dashboard" }],
+      },
+    },
+    resourceAvailableDisplayModes: ["inline", "fullscreen", "pip"],
+    resourcePreferredDisplayMode: "fullscreen",
+    resourcePrefersBorder: true,
+    resourcePermissions: { camera: {}, microphone: {}, geolocation: {}, clipboardWrite: {} },
+  },
+  "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
+
+coreCheck("14 fails when tool declares resource-only _meta.ui keys",
+  {
+    toolMeta: {
+      ui: {
+        resourceUri: "ui://app/index.html",
+        csp: { resourceDomains: ["https://cdn.example.com"] },
+        prefersBorder: false,
+      },
+    },
+  },
+  "ui-metadata-v220", "fail", "tool declares resource-only _meta.ui key(s) [csp, prefersBorder]");
+
+coreCheck("14 fails when preferredDisplayMode is absent from availableDisplayModes",
+  {
+    resourceAvailableDisplayModes: ["inline"],
+    resourcePreferredDisplayMode: "fullscreen",
+  },
+  "ui-metadata-v220", "fail", 'preferredDisplayMode "fullscreen" is not listed in availableDisplayModes [inline]');
+
+coreCheck("14 fails on unknown display mode",
+  { resourceAvailableDisplayModes: ["inline", "modal"] },
+  "ui-metadata-v220", "fail", 'invalid mode(s) ["modal"]');
+
+coreCheck("14 fails on invalid prefersBorder type",
+  { resourcePrefersBorder: "yes" },
+  "ui-metadata-v220", "fail", "prefersBorder must be a boolean");
+
+coreCheck("14 fails on kebab-case clipboard-write permission key",
+  { resourcePermissions: { "clipboard-write": {} } },
+  "ui-metadata-v220", "fail", 'key "clipboard-write" is invalid');
+
+coreCheck("14 fails on boolean permission value",
+  { resourcePermissions: { camera: true } },
+  "ui-metadata-v220", "fail", "permissions.camera must be {}");
+
+coreCheck("14 fails on non-empty permission object value",
+  { resourcePermissions: { camera: { exact: true } } },
+  "ui-metadata-v220", "fail", "permissions.camera must be {}");
+
+coreCheck("14 fails on invalid tool visibility value",
+  { toolMeta: { ui: { resourceUri: "ui://a", visibility: ["model", "admin"] } } },
+  "ui-metadata-v220", "fail", 'invalid value(s) ["admin"]');
+
+coreCheck("14 fails on malformed tool entrypoint",
+  { toolMeta: { ui: { resourceUri: "ui://a", entrypoints: [{ type: "sidebar" }] } } },
+  "ui-metadata-v220", "fail", 'entrypoints[0] must have type "global", "thread", or "<reverse-domain>/<name>"');
+
+coreCheck("14 passes with deprecation notice on appCapabilities.availableDisplayModes",
+  { deprecatedAppDisplayModes: ["inline", "fullscreen"] },
+  "ui-metadata-v220", "pass", "deprecated: appCapabilities.availableDisplayModes");
+
+coreCheck("14 passes with deprecation notice on flat _meta['ui/resourceUri']",
+  { toolMeta: { "ui/resourceUri": "ui://legacy/app.html" } },
+  "ui-metadata-v220", "pass", 'deprecated: flat _meta["ui/resourceUri"]');
+
+coreCheck("14 stays clean when registerAppTool mirrors flat ui/resourceUri alongside _meta.ui.resourceUri",
+  { toolMeta: { ui: { resourceUri: "ui://app/index.html" }, "ui/resourceUri": "ui://app/index.html" } },
+  "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
+
+coreCheck("14 reports viewState saves and remount restoration on pass",
+  {
+    viewStateSaves: 2,
+    viewStateLastBytes: 42,
+    viewStateCurrentPresent: true,
+    remount: { requested: true, completed: true, restoredMatches: true, restoredBytes: 42, hasState: true },
+  },
+  "ui-metadata-v220", "pass", "remount restored viewState (42 bytes)");
+
+coreCheck("14 fails when remount viewState does not match saved state",
+  {
+    viewStateSaves: 1,
+    viewStateLastBytes: 12,
+    remount: { requested: true, completed: true, restoredMatches: false, restoredBytes: 12, hasState: true },
+  },
+  "ui-metadata-v220", "fail", "remount viewState mismatch");
+
+/* ------------------------------------------- host check 9 (--probe-v220) */
+
+assertHostCheck(
+  "host check 9 passes when ui/set-view-state is accepted",
+  (() => {
+    const o = hostObs({ probeV220: true });
+    o.beacons[0].viewStateAttempted = true;
+    o.beacons[0].viewStateAccepted = true;
+    return o;
+  })(),
+  "v220-view-state-accepted",
+  "pass",
+  "accepted ui/set-view-state",
+);
+
+assertHostCheck(
+  "host check 9 fails when ui/set-view-state is rejected with -32601",
+  (() => {
+    const o = hostObs({ probeV220: true });
+    o.beacons[0].viewStateAttempted = true;
+    o.beacons[0].viewStateAccepted = false;
+    o.beacons[0].viewStateError = "-32601: Method not found";
+    return o;
+  })(),
+  "v220-view-state-accepted",
+  "fail",
+  "-32601: Method not found",
+);
+
+assertHostCheck(
+  "host check 9 stays inconclusive when ui/initialize never completed",
+  hostObs({ probeV220: true }),
+  "v220-view-state-accepted",
+  "inconclusive",
+  "ui/initialize did not complete",
+);
+
 /* ------------------------------------------------------------ totals */
 
 console.log(

@@ -47,6 +47,9 @@
           egressAttempted: false,
           egressBlockedByCsp: false,
           egressSucceeded: false,
+          viewStateAttempted: false,
+          viewStateAccepted: false,
+          viewStateError: null,
         };
         const egressOrigin = CFG.egressUrl ? new URL(CFG.egressUrl).origin : null;
         window.addEventListener("securitypolicyviolation", (e) => {
@@ -177,6 +180,27 @@
             }
             state.hostInfo = (resp.result && resp.result.hostInfo) || null;
             post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
+            if (CFG.probeV220 && !resp.error) {
+              state.viewStateAttempted = true;
+              const vsResp = await Promise.race([
+                request("ui/set-view-state", { state: { probe: 1 } }),
+                sleep(2500).then(() => ({ timeout: true })),
+              ]);
+              if (vsResp && vsResp.timeout) {
+                state.viewStateAccepted = false;
+                fact("ui/set-view-state", "timed out waiting for response");
+              } else if (vsResp && vsResp.error) {
+                state.viewStateAccepted = false;
+                state.viewStateError = { code: vsResp.error.code, message: vsResp.error.message };
+                fact(
+                  "ui/set-view-state",
+                  "REJECTED, " + (vsResp.error.code ?? "error") + ": " + (vsResp.error.message ?? "no message"),
+                );
+              } else {
+                state.viewStateAccepted = true;
+                fact("ui/set-view-state", "accepted");
+              }
+            }
             status("initialized — waiting for the tool-result…");
             await Promise.race([toolResultWait, sleep(8000)]); // = APP_TOOL_RESULT_WAIT_MS
           } else {

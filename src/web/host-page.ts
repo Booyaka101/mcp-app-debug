@@ -13,11 +13,16 @@ import {
   AppBridge,
   PostMessageTransport,
   buildAllowAttribute,
+  getPreferredDisplayMode,
+  getViewDisplayModes,
+  type McpUiDisplayMode,
   type McpUiHostContext,
+  type McpUiResourceMeta,
 } from "@modelcontextprotocol/ext-apps/app-bridge";
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
 import {
   FaultyTransport,
+  canonicalJson,
   hasActiveFaults,
   type FaultConfig,
   type FaultEvent,
@@ -37,8 +42,12 @@ declare global {
     }) => void;
     __appendLog: (entry: LogEntry) => void;
     __setChecks: (checks: CheckResult[], done: boolean) => void;
+    __mcpRemount?: () => Promise<void>;
   }
 }
+
+const DEFAULT_VIEW_STATE_MAX_BYTES = 65536;
+const utf8Bytes = (s: string): number => new TextEncoder().encode(s).length;
 
 const epoch = Date.now();
 const now = () => Date.now() - epoch;
@@ -59,6 +68,11 @@ const CSS = `
   .badge { padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
   .badge.trusted { background: #1f6feb33; color: #58a6ff; }
   .badge.strict { background: #f8514933; color: #f85149; }
+  #btn-remount { margin-left: auto; background: #161b22; color: #e6edf3;
+    border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px;
+    font: 12px/1.3 "Segoe UI", system-ui, sans-serif; cursor: pointer; }
+  #btn-remount:hover:not(:disabled) { background: #21262d; border-color: #8b949e; }
+  #btn-remount:disabled { opacity: 0.5; cursor: default; }
   #checks { display: flex; gap: 8px; padding: 8px 16px; border-bottom: 1px solid #21262d;
     flex-wrap: wrap; }
   .chip { display: flex; align-items: center; gap: 6px; padding: 3px 10px;
@@ -114,6 +128,7 @@ const CHECK_TITLES: Array<[string, string]> = [
   ["ui-ready", "ui/ready"],
   ["tool-call", "app tools/call"],
   ["protocol-revision", "protocol"],
+  ["ui-metadata-v220", "v2.2.0 meta"],
 ];
 
 /** Chips 8-10 exist only when a profile is active. */
@@ -155,6 +170,14 @@ function buildPanel(config: HarnessConfig): void {
     header.appendChild(
       el("span", { class: "badge trusted" }, `profile: ${config.profile.name}`),
     );
+  }
+  if (config.resource.html) {
+    const remountBtn = el(
+      "button",
+      { id: "btn-remount", type: "button", title: "Unmount and remount instance #1 carrying saved viewState" },
+      "Remount",
+    );
+    header.appendChild(remountBtn);
   }
   document.body.appendChild(header);
 
@@ -294,6 +317,8 @@ class LoggingTransport implements Transport {
     /** true once sandbox-page reports inner-navigated (GHSA-h9j8-vj8g-v3gg) */
     private isEscaped?: () => boolean,
     private readonly cassetteOpts?: { record?: boolean; faults?: FaultConfig },
+    private readonly isRemount = false,
+    private readonly onInitResponseSent?: (result: unknown, error: unknown) => void,
   ) {
     const instance = profileCtx?.instance ?? 1;
     if (hasActiveFaults(cassetteOpts?.faults)) {
@@ -325,6 +350,7 @@ class LoggingTransport implements Transport {
 
   private tag(entry: LogEntry): LogEntry {
     if (this.profileCtx) entry.instance = this.profileCtx.instance;
+    if (this.isRemount) entry.remount = true;
     return entry;
   }
 
@@ -343,10 +369,17 @@ class LoggingTransport implements Transport {
     if (m.method === "ui/initialize") {
       this.initId = m.id;
       entry.marker = "ui-initialize";
-      const viewTools = (m.params as { appCapabilities?: { tools?: unknown } } | undefined)?.appCapabilities?.tools;
-      if (viewTools && typeof viewTools === "object") {
-        entry.data = { viewToolsCapability: viewTools };
+      const appCaps = (
+        m.params as { appCapabilities?: { tools?: unknown; availableDisplayModes?: unknown } } | undefined
+      )?.appCapabilities;
+      const data: Record<string, unknown> = {};
+      if (appCaps?.tools && typeof appCaps.tools === "object") {
+        data.viewToolsCapability = appCaps.tools;
       }
+      if (appCaps && "availableDisplayModes" in appCaps && appCaps.availableDisplayModes !== undefined) {
+        data.deprecatedAppDisplayModes = appCaps.availableDisplayModes;
+      }
+      if (Object.keys(data).length > 0) entry.data = data;
     } else if (m.method === "ui/notifications/initialized") {
       entry.marker = "ui-ready";
     } else if (m.method === "notifications/tools/list_changed") {
@@ -386,7 +419,8 @@ class LoggingTransport implements Transport {
       } else {
         entry.method = "(ui/initialize response)";
       }
-    } else if (this.profileCtx && m.method === "ui/notifications/tool-result") {
+      this.onInitResponseSent?.(m.result, m.error);
+    } else if (!this.isRemount && this.profileCtx && m.method === "ui/notifications/tool-result") {
       this.toolResultsSent++;
       if (this.profileCtx.instance === 1) {
         entry.marker = this.toolResultsSent === 1 ? "tool-result-delivered" : "second-tool-result";
@@ -436,6 +470,37 @@ class LoggingTransport implements Transport {
 
 /* ------------------------------------------------------------ main harness */
 
+interface InstanceRuntimeContext {
+  instance: number;
+  getHostContext: () => McpUiHostContext;
+  availableDisplayModes: McpUiDisplayMode[];
+  defaultDisplayMode: McpUiDisplayMode;
+  displayModeByInstance: Map<number, McpUiDisplayMode>;
+  viewStateByInstance: Map<number, Record<string, unknown> | null>;
+  isRemount?: boolean;
+}
+
+function resolveInitialDisplayModes(config: HarnessConfig): {
+  availableDisplayModes: McpUiDisplayMode[];
+  displayMode: McpUiDisplayMode;
+} {
+  const resourceUiMeta: McpUiResourceMeta = {
+    availableDisplayModes: Array.isArray(config.resource.availableDisplayModes)
+      ? (config.resource.availableDisplayModes as McpUiDisplayMode[])
+      : undefined,
+    preferredDisplayMode:
+      typeof config.resource.preferredDisplayMode === "string"
+        ? (config.resource.preferredDisplayMode as McpUiDisplayMode)
+        : undefined,
+  };
+  const declared = getViewDisplayModes(resourceUiMeta);
+  const availableDisplayModes: McpUiDisplayMode[] =
+    declared && declared.length > 0 ? declared : ["inline"];
+  const preferred = getPreferredDisplayMode(resourceUiMeta, availableDisplayModes);
+  const displayMode: McpUiDisplayMode = preferred ?? availableDisplayModes[0] ?? "inline";
+  return { availableDisplayModes, displayMode };
+}
+
 /**
  * The hostContext both bridges hand the app in the ui/initialize result.
  *
@@ -445,16 +510,22 @@ class LoggingTransport implements Transport {
  * harness mounts the view from resources/read and only then simulates the
  * model's tools/call, so the request id does not exist yet at handshake time.
  */
-function hostContext(config: HarnessConfig): McpUiHostContext {
-  return {
+function hostContext(
+  config: HarnessConfig,
+  displayModes: { availableDisplayModes: McpUiDisplayMode[]; displayMode: McpUiDisplayMode },
+  viewState?: Record<string, unknown> | null,
+): McpUiHostContext {
+  const ctx: McpUiHostContext = {
     toolInfo: { tool: config.toolDefinition },
     theme: "light",
     platform: "web",
-    displayMode: "inline",
-    availableDisplayModes: ["inline"],
+    displayMode: displayModes.displayMode,
+    availableDisplayModes: displayModes.availableDisplayModes,
     containerDimensions: { maxHeight: 4000 },
     locale: navigator.language,
   };
+  if (config.mode === "trusted") ctx.viewState = viewState ?? null;
+  return ctx;
 }
 
 /**
@@ -466,6 +537,7 @@ async function announceToolCallId(
   bridge: AppBridge,
   config: HarnessConfig,
   instance: number,
+  getHostContext: () => McpUiHostContext,
   isEscaped: () => boolean,
 ): Promise<void> {
   try {
@@ -476,7 +548,7 @@ async function announceToolCallId(
       | null;
     if (id === null || isEscaped()) return;
     bridge.setHostContext({
-      ...hostContext(config),
+      ...getHostContext(),
       toolInfo: { id, tool: config.toolDefinition },
     });
   } catch (e) {
@@ -560,20 +632,30 @@ async function main(): Promise<void> {
     return;
   }
 
-  // --- sandbox iframe (outer), served from a different origin
+  // --- AppBridge capabilities & per-instance runtime state
   const sandboxAttr = config.profile?.sandbox ?? "allow-scripts allow-same-origin allow-forms";
-  const iframe = createSandboxIframe(config, sandboxAttr);
-  const proxyReady = waitForProxyReady(iframe, 1, Boolean(config.cassette?.record));
+  const initialModes = resolveInitialDisplayModes(config);
+  const displayModeByInstance = new Map<number, McpUiDisplayMode>([
+    [1, initialModes.displayMode],
+    [2, initialModes.displayMode],
+  ]);
+  const viewStateByInstance = new Map<number, Record<string, unknown> | null>([
+    [1, config.initialViewState !== undefined ? JSON.parse(JSON.stringify(config.initialViewState)) : null],
+    [2, null],
+  ]);
+  const buildHostContext = (instance: number): McpUiHostContext =>
+    hostContext(
+      config,
+      {
+        availableDisplayModes: initialModes.availableDisplayModes,
+        displayMode: displayModeByInstance.get(instance) ?? initialModes.displayMode,
+      },
+      viewStateByInstance.get(instance) ?? null,
+    );
 
-  document.getElementById("frameholder")!.appendChild(iframe);
-  const token1 = mintSandboxToken();
-  const win1 = trackSandboxIframe(iframe, 1, token1);
-  const isEscaped1 = () => escapedWindows.has(win1);
-  iframe.src = config.sandboxUrl;
-  log({ ts: now(), dir: "event", kind: "event", method: "sandbox-loading", payload: config.sandboxUrl });
-  await proxyReady;
-
-  // --- AppBridge, capabilities per mode
+  // strict mode: no optional handlers registered, capabilities {} — app
+  // requests beyond ping/ui/initialize get JSON-RPC errors, as with a
+  // maximally restrictive host.
   const capabilities =
     config.mode === "strict"
       ? {}
@@ -584,65 +666,217 @@ async function main(): Promise<void> {
           updateModelContext: { text: {} },
           message: { text: {} },
           logging: {},
+          viewState: { maxBytes: DEFAULT_VIEW_STATE_MAX_BYTES },
         };
 
-  const bridge = new AppBridge(
-    null,
-    { name: "mcp-app-debug", version: __APP_VERSION__ },
-    capabilities,
-    { hostContext: hostContext(config) },
-  );
-
-  if (config.mode === "trusted") registerProxyHandlers(bridge);
-  // strict mode: no optional handlers registered, capabilities {} — app
-  // requests beyond ping/ui/initialize get JSON-RPC errors, as with a
-  // maximally restrictive host. The difference is visible in the
-  // ui/initialize response's capabilities in the log.
-  wireCommonBridgeHandlers(bridge, iframe, 1);
-
-  const initialized = new Promise<void>((resolve) => {
-    bridge.oninitialized = () => resolve();
-  });
-
   const profile = config.profile;
-  const transport = new LoggingTransport(
-    new PostMessageTransport(win1, win1),
-    profile ? { instance: 1, otherNonce: profile.instanceNonces[1] } : undefined,
-    isEscaped1,
-    config.cassette,
-  );
-  await bridge.connect(transport);
+  const holder = document.getElementById("frameholder")!;
 
-  // Inject app HTML into the sandbox (CSP applied via HTTP header there).
-  await bridge.sendSandboxResourceReady({
-    html: config.resource.html,
-    csp: config.resource.csp as never,
-    permissions: config.resource.permissions as never,
-    sandboxToken: token1,
-    ...(profile ? { sandbox: profile.sandbox } : {}),
-  } as never);
+  const mountBridge = async (opts: {
+    instance: number;
+    html: string;
+    proxyOp: string;
+    nonce?: string;
+    otherNonce?: string;
+    isRemount?: boolean;
+    insertFirst?: boolean;
+    onInitResponseSent?: (result: unknown, error: unknown) => void;
+    initTimeoutMs?: number;
+  }): Promise<{ bridge: AppBridge; iframe: HTMLIFrameElement; isEscaped: () => boolean; ready: boolean }> => {
+    const { instance, isRemount = false } = opts;
+    const iframe = createSandboxIframe(config, sandboxAttr);
+    const proxyReady = waitForProxyReady(iframe, instance, Boolean(config.cassette?.record), isRemount);
+    if (opts.insertFirst && holder.firstChild) holder.insertBefore(iframe, holder.firstChild);
+    else holder.appendChild(iframe);
+    const token = mintSandboxToken();
+    const win = trackSandboxIframe(iframe, instance, token);
+    const isEscaped = () => escapedWindows.has(win);
+    iframe.src = config.sandboxUrl;
+    if (instance === 1) {
+      log({
+        ts: now(), dir: "event", kind: "event",
+        method: isRemount ? "sandbox-remounting" : "sandbox-loading",
+        payload: config.sandboxUrl,
+        ...(isRemount ? { remount: true } : {}),
+      });
+    }
+    await proxyReady;
 
-  await initialized;
-  const appCaps = bridge.getAppCapabilities();
-  if (appCaps?.tools) {
-    log({
-      ts: now(), dir: "event", kind: "event", method: "view-tools/capability",
-      payload: truncatePayload(appCaps.tools),
+    const getHostContext = () => buildHostContext(instance);
+    const bridge = new AppBridge(
+      null,
+      { name: "mcp-app-debug", version: __APP_VERSION__ },
+      capabilities,
+      { hostContext: getHostContext() },
+    );
+    if (config.mode === "trusted") {
+      registerProxyHandlers(bridge, {
+        instance,
+        getHostContext,
+        availableDisplayModes: initialModes.availableDisplayModes,
+        defaultDisplayMode: initialModes.displayMode,
+        displayModeByInstance,
+        viewStateByInstance,
+        isRemount,
+      });
+    }
+    wireCommonBridgeHandlers(bridge, iframe, instance, isRemount);
+
+    const initialized = new Promise<boolean>((resolve) => {
+      bridge.oninitialized = () => resolve(true);
     });
+    const transport = new LoggingTransport(
+      new PostMessageTransport(win, win),
+      opts.otherNonce ? { instance, otherNonce: opts.otherNonce } : undefined,
+      isEscaped,
+      config.cassette,
+      isRemount,
+      opts.onInitResponseSent,
+    );
+    await bridge.connect(transport);
+
+    // Inject app HTML into the sandbox (CSP applied via HTTP header there).
+    await bridge.sendSandboxResourceReady({
+      html: opts.html,
+      csp: config.resource.csp as never,
+      permissions: config.resource.permissions as never,
+      sandboxToken: token,
+      ...(profile ? { sandbox: profile.sandbox } : {}),
+    } as never);
+
+    const ready = opts.initTimeoutMs
+      ? await Promise.race([
+          initialized,
+          sleep(opts.initTimeoutMs).then(() => false),
+        ])
+      : await initialized;
+    if (ready) {
+      if (instance === 1 && !isRemount) {
+        const appCaps = bridge.getAppCapabilities();
+        if (appCaps?.tools) {
+          log({
+            ts: now(), dir: "event", kind: "event", method: "view-tools/capability",
+            payload: truncatePayload(appCaps.tools),
+          });
+        }
+      }
+      await deliverInitialToolCall(bridge, config, instance, opts.proxyOp, getHostContext, opts.nonce, isEscaped);
+    }
+    return { bridge, iframe, isEscaped, ready };
+  };
+
+  let current1: { bridge: AppBridge; iframe: HTMLIFrameElement; isEscaped: () => boolean } | null = null;
+  let initialDone!: () => void;
+  const initialReadyAndDelivered = new Promise<void>((r) => { initialDone = r; });
+
+  const remountBtn = document.getElementById("btn-remount") as HTMLButtonElement | null;
+  let remountInFlight = false;
+  const remountInstance1 = async (): Promise<void> => {
+    if (remountInFlight || !config.resource.html) return;
+    remountInFlight = true;
+    if (remountBtn) remountBtn.disabled = true;
+    try {
+      await initialReadyAndDelivered;
+      const expectedViewState = viewStateByInstance.get(1) ?? null;
+      const expectedJson = canonicalJson(expectedViewState);
+      const expectedBytes = expectedViewState === null ? 0 : utf8Bytes(JSON.stringify(expectedViewState));
+
+      if (current1) {
+        await current1.bridge.close().catch(() => {});
+        current1.iframe.remove();
+        current1 = null;
+      }
+      displayModeByInstance.set(1, initialModes.displayMode);
+
+      let sawInitResult = false;
+      let observedViewState: unknown;
+      let initError: string | undefined;
+      const mounted = await mountBridge({
+        instance: 1,
+        html: config.resource.html,
+        proxyOp: "tools/call:harness",
+        nonce: profile?.instanceNonces[0],
+        otherNonce: profile?.instanceNonces[1],
+        isRemount: true,
+        insertFirst: true,
+        initTimeoutMs: 5000,
+        onInitResponseSent: (result, error) => {
+          if (error) {
+            const e = error as { code?: number; message?: string };
+            initError = `ui/initialize rejected (${e.code ?? "error"}: ${e.message ?? "no message"})`;
+            return;
+          }
+          sawInitResult = true;
+          observedViewState = (result as { hostContext?: { viewState?: unknown } } | undefined)?.hostContext?.viewState;
+        },
+      });
+      current1 = mounted;
+
+      if (initError || !mounted.ready) {
+        const msg = initError ?? "remount timed out waiting for ui/ready";
+        log({
+          ts: now(), dir: "error", kind: "event", method: "ui-view-state-remount",
+          marker: "ui-view-state-remount", remount: true,
+          payload: msg,
+          data: { completed: true, error: msg },
+        });
+        return;
+      }
+      const restoredMatches =
+        config.mode === "trusted"
+          ? sawInitResult && canonicalJson(observedViewState ?? null) === expectedJson
+          : undefined;
+      log({
+        ts: now(),
+        dir: "event",
+        kind: "event",
+        method: "ui-view-state-remount",
+        marker: "ui-view-state-remount",
+        remount: true,
+        payload:
+          config.mode === "trusted"
+            ? restoredMatches
+              ? expectedViewState !== null
+                ? `remount restored viewState (${expectedBytes} bytes)`
+                : "remount restored cleared viewState (null)"
+              : "remount viewState mismatch"
+            : "remount completed (strict mode: no viewState)",
+        data: {
+          completed: true,
+          ...(restoredMatches !== undefined ? { restoredMatches, restoredBytes: expectedBytes, hasState: expectedViewState !== null } : {}),
+        },
+      });
+    } catch (e) {
+      const msg = e instanceof Error ? e.message : String(e);
+      log({
+        ts: now(), dir: "error", kind: "event", method: "ui-view-state-remount",
+        marker: "ui-view-state-remount", remount: true,
+        payload: `remount failed: ${msg}`,
+        data: { completed: true, error: msg },
+      });
+    } finally {
+      remountInFlight = false;
+      if (remountBtn) remountBtn.disabled = false;
+    }
+  };
+  window.__mcpRemount = remountInstance1;
+  remountBtn?.addEventListener("click", () => { void remountInstance1(); });
+
+  try {
+    current1 = await mountBridge({
+      instance: 1,
+      html: config.resource.html,
+      proxyOp: "tools/call:harness",
+      nonce: profile?.instanceNonces[0],
+      otherNonce: profile?.instanceNonces[1],
+    });
+  } finally {
+    initialDone();
   }
 
-  await deliverInitialToolCall(
-    bridge,
-    config,
-    1,
-    "tools/call:harness",
-    profile?.instanceNonces[0],
-    isEscaped1,
-  );
-
-  if (profile) {
-    runProfileExtras(config, bridge, capabilities, isEscaped1, (cfg, caps) =>
-      mountSecondInstance(cfg, caps, mintSandboxToken, trackSandboxIframe, escapedWindows),
+  if (profile && current1) {
+    runProfileExtras(config, current1.bridge, current1.isEscaped, () =>
+      mountSecondInstance(config, mountBridge),
     ).catch((e) => {
       log({ ts: now(), dir: "error", kind: "event", method: "profile-extras-error", payload: truncatePayload(e instanceof Error ? e.stack ?? e.message : e) });
     });
@@ -672,6 +906,7 @@ function waitForProxyReady(
   iframe: HTMLIFrameElement,
   instance: number,
   recordFrames = false,
+  isRemount = false,
 ): Promise<void> {
   return new Promise<void>((resolve) => {
     const listener = ({ source, data }: MessageEvent) => {
@@ -682,6 +917,7 @@ function waitForProxyReady(
           ts: now(), dir: "app→host", kind: "notif",
           method: "ui/notifications/sandbox-proxy-ready", payload: "{}",
           ...(instance !== 1 ? { instance } : {}),
+          ...(isRemount ? { remount: true } : {}),
         });
         resolve();
       }
@@ -694,6 +930,7 @@ function wireCommonBridgeHandlers(
   bridge: AppBridge,
   iframe: HTMLIFrameElement,
   instance: number,
+  isRemount = false,
 ): void {
   bridge.onsizechange = ({ height }) => {
     if (height !== undefined) iframe.style.height = `${Math.min(height, 4000)}px`;
@@ -701,7 +938,9 @@ function wireCommonBridgeHandlers(
   bridge.onloggingmessage = (params) => {
     log({
       ts: now(), dir: "event", kind: "event", method: `app-log/${params.level}`,
-      payload: truncatePayload(params.data), ...(instance !== 1 ? { instance } : {}),
+      payload: truncatePayload(params.data),
+      ...(instance !== 1 ? { instance } : {}),
+      ...(isRemount ? { remount: true } : {}),
     });
   };
   bridge.setNotificationHandler("notifications/tools/list_changed", async () => {
@@ -709,6 +948,7 @@ function wireCommonBridgeHandlers(
       ts: now(), dir: "event", kind: "event", method: "view-tools/list_changed",
       payload: "view reported updated client/WebMCP tool list",
       ...(instance !== 1 ? { instance } : {}),
+      ...(isRemount ? { remount: true } : {}),
     });
   });
 }
@@ -719,6 +959,7 @@ async function deliverInitialToolCall(
   config: HarnessConfig,
   instance: number,
   proxyOp: string,
+  getHostContext: () => McpUiHostContext,
   nonce: string | undefined,
   isEscaped: () => boolean,
 ): Promise<void> {
@@ -729,7 +970,7 @@ async function deliverInitialToolCall(
       name: config.toolName,
       arguments: config.toolArgs,
     });
-    await announceToolCallId(bridge, config, instance, isEscaped);
+    await announceToolCallId(bridge, config, instance, getHostContext, isEscaped);
     if (!isEscaped()) {
       await bridge.sendToolResult(nonce ? plantNonce(result, nonce) : result);
     }
@@ -741,7 +982,11 @@ async function deliverInitialToolCall(
 }
 
 /** Manual proxy handlers — the Node side holds the real MCP client. */
-function registerProxyHandlers(bridge: AppBridge): void {
+function registerProxyHandlers(bridge: AppBridge, ctx: InstanceRuntimeContext): void {
+  const tagMeta = () => ({
+    ...(ctx.instance !== 1 ? { instance: ctx.instance } : {}),
+    ...(ctx.isRemount ? { remount: true } : {}),
+  });
   bridge.oncalltool = async (params) => {
     const result = await window.__mcpProxy("tools/call", params);
     const rejection = (result as { __mcpAppDebugRpcError?: { code: number; message: string } })
@@ -762,18 +1007,51 @@ function registerProxyHandlers(bridge: AppBridge): void {
   bridge.onlistprompts = async (params) =>
     await window.__mcpProxy("prompts/list", params ?? {});
   bridge.onmessage = async (params) => {
-    log({ ts: now(), dir: "event", kind: "event", method: "ui/message accepted", payload: truncatePayload(params) });
+    log({ ts: now(), dir: "event", kind: "event", method: "ui/message accepted", payload: truncatePayload(params), ...tagMeta() });
     return {};
   };
   bridge.onopenlink = async (params) => {
-    log({ ts: now(), dir: "event", kind: "event", method: "ui/open-link (not opened by debug host)", payload: truncatePayload(params) });
+    log({ ts: now(), dir: "event", kind: "event", method: "ui/open-link (not opened by debug host)", payload: truncatePayload(params), ...tagMeta() });
     return {};
   };
   bridge.onupdatemodelcontext = async (params) => {
-    log({ ts: now(), dir: "event", kind: "event", method: "model-context updated", payload: truncatePayload(params) });
+    log({ ts: now(), dir: "event", kind: "event", method: "model-context updated", payload: truncatePayload(params), ...tagMeta() });
     return {};
   };
-  bridge.onrequestdisplaymode = async (params) => ({ mode: params.mode });
+  bridge.onrequestdisplaymode = async (params) => {
+    const current = ctx.displayModeByInstance.get(ctx.instance) ?? ctx.defaultDisplayMode;
+    if (ctx.availableDisplayModes.includes(params.mode)) {
+      ctx.displayModeByInstance.set(ctx.instance, params.mode);
+      bridge.setHostContext(ctx.getHostContext());
+      log({
+        ts: now(), dir: "event", kind: "event", method: "ui/request-display-mode",
+        payload: `displayMode ${current} -> ${params.mode}`, ...tagMeta(),
+      });
+      return { mode: params.mode };
+    }
+    log({
+      ts: now(), dir: "event", kind: "event", method: "ui/request-display-mode",
+      payload: `rejected "${params.mode}" (allowed: ${ctx.availableDisplayModes.join(", ")}); staying in "${current}"`,
+      ...tagMeta(),
+    });
+    return { mode: current };
+  };
+  bridge.onsetviewstate = async ({ state }) => {
+    ctx.viewStateByInstance.set(ctx.instance, state);
+    const bytes = state === null ? 0 : utf8Bytes(JSON.stringify(state));
+    const status = state === null ? "cleared" : "saved";
+    log({
+      ts: now(),
+      dir: "event",
+      kind: "event",
+      method: "ui-set-view-state",
+      marker: "ui-set-view-state",
+      payload: state === null ? "viewState cleared (0 bytes)" : `viewState saved (${bytes} bytes)`,
+      data: { status, bytes, hasState: state !== null },
+      ...tagMeta(),
+    });
+    return {};
+  };
 }
 
 /** Checks 8 and 9: a second tools/call with varied arguments, and a second
@@ -782,14 +1060,13 @@ function registerProxyHandlers(bridge: AppBridge): void {
 async function runProfileExtras(
   config: HarnessConfig,
   bridge: AppBridge,
-  capabilities: Record<string, unknown>,
   isEscaped1: () => boolean,
-  launchSecondInstance: (cfg: HarnessConfig, caps: Record<string, unknown>) => Promise<void>,
+  launchSecondInstance: () => Promise<void>,
 ): Promise<void> {
   const profile = config.profile!;
 
   if (profile.mountSecondInstance) {
-    launchSecondInstance(config, capabilities).catch((e) => {
+    launchSecondInstance().catch((e) => {
       log({
         ts: now(), dir: "error", kind: "event", method: "instance2-error",
         payload: truncatePayload(e instanceof Error ? e.message : e),
@@ -836,10 +1113,13 @@ async function runProfileExtras(
 
 async function mountSecondInstance(
   config: HarnessConfig,
-  capabilities: Record<string, unknown>,
-  mintSandboxToken: () => string,
-  trackSandboxIframe: (iframe: HTMLIFrameElement, instance: number, token: string) => Window,
-  escapedWindows: WeakSet<Window>,
+  mountBridge: (opts: {
+    instance: number;
+    html: string;
+    proxyOp: string;
+    nonce?: string;
+    otherNonce?: string;
+  }) => Promise<unknown>,
 ): Promise<void> {
   const profile = config.profile!;
 
@@ -867,49 +1147,13 @@ async function mountSecondInstance(
     return;
   }
 
-  const iframe2 = createSandboxIframe(config, profile.sandbox);
-  const proxyReady2 = waitForProxyReady(iframe2, 2, Boolean(config.cassette?.record));
-  document.getElementById("frameholder")!.appendChild(iframe2);
-  const token2 = mintSandboxToken();
-  const win2 = trackSandboxIframe(iframe2, 2, token2);
-  const isEscaped2 = () => escapedWindows.has(win2);
-  iframe2.src = config.sandboxUrl;
-  await proxyReady2;
-
-  const bridge2 = new AppBridge(
-    null,
-    { name: "mcp-app-debug", version: __APP_VERSION__ },
-    capabilities,
-    { hostContext: hostContext(config) },
-  );
-  if (config.mode === "trusted") registerProxyHandlers(bridge2);
-  wireCommonBridgeHandlers(bridge2, iframe2, 2);
-  const initialized2 = new Promise<void>((resolve) => {
-    bridge2.oninitialized = () => resolve();
-  });
-  const transport2 = new LoggingTransport(
-    new PostMessageTransport(win2, win2),
-    { instance: 2, otherNonce: profile.instanceNonces[0] },
-    isEscaped2,
-    config.cassette,
-  );
-  await bridge2.connect(transport2);
-  await bridge2.sendSandboxResourceReady({
+  await mountBridge({
+    instance: 2,
     html: html2,
-    csp: config.resource.csp as never,
-    permissions: config.resource.permissions as never,
-    sandboxToken: token2,
-    sandbox: profile.sandbox,
-  } as never);
-  await initialized2;
-  await deliverInitialToolCall(
-    bridge2,
-    config,
-    2,
-    "tools/call:instance2",
-    profile.instanceNonces[1],
-    isEscaped2,
-  );
+    proxyOp: "tools/call:instance2",
+    nonce: profile.instanceNonces[1],
+    otherNonce: profile.instanceNonces[0],
+  });
 }
 
 main().catch((e) => {

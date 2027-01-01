@@ -33,11 +33,16 @@ export interface LogEntry {
     | "cross-instance-leak"
     | "instance2-skipped"
     | "view-tools-changed"
-    | "inner-navigated";
+    | "inner-navigated"
+    | "ui-set-view-state"
+    | "ui-view-state-remount";
   /** extra structured data for markers (e.g. CSP violation details) */
   data?: Record<string, unknown>;
   /** which app instance the entry belongs to (profile mode only; 1 when absent) */
   instance?: number;
+  /** true for frames/events emitted during a --remount or Remount button cycle
+   * so initial-mount latency checks keep their original timestamps */
+  remount?: boolean;
   /** the harness provoked this entry with a check-12 probe, so it is check 12's
    * evidence and not the app's. Classified once, on the way into the log. */
   probe?: boolean;
@@ -65,8 +70,15 @@ export interface HarnessConfig {
     mimeType?: string;
     csp?: unknown;
     permissions?: unknown;
+    availableDisplayModes?: unknown;
+    preferredDisplayMode?: unknown;
+    prefersBorder?: unknown;
     error?: string;
   };
+  /** initial McpUiHostContext.viewState seeded via --view-state (trusted mode only) */
+  initialViewState?: Record<string, unknown>;
+  /** unmount and remount instance #1 after initial ready + tool-result (--remount) */
+  remount?: boolean;
   serverCapabilities: Record<string, unknown> | undefined;
   /** server-phase log entries emitted before the page loaded */
   backlog?: LogEntry[];
@@ -127,7 +139,8 @@ export interface CheckResult {
     | "multi-instance-isolation"
     | "external-navigation"
     | "aggregator-safe-tool-names"
-    | "resource-csp-effective";
+    | "resource-csp-effective"
+    | "ui-metadata-v220";
   title: string;
   pass: boolean;
   detail: string;
@@ -159,6 +172,7 @@ export const CHECK_NUMBERS: Record<CheckResult["id"], number> = {
   "aggregator-safe-tool-names": 11,
   "resource-csp-effective": 12,
   "ui-extension-declared": 13,
+  "ui-metadata-v220": 14,
 };
 
 export interface CheckReport {
@@ -186,6 +200,29 @@ export interface HarnessState {
   resourceCsp?: unknown;
   /** _meta.ui.domain as declared by the server, if any */
   resourceDomain?: unknown;
+  /** raw resource-level _meta.ui fields retained for Check 14 validation */
+  resourcePermissions?: unknown;
+  resourceAvailableDisplayModes?: unknown;
+  resourcePreferredDisplayMode?: unknown;
+  resourcePrefersBorder?: unknown;
+  /** raw tool-level _meta (checks _meta.ui placement/schema and flat ui/resourceUri) */
+  toolMeta?: Record<string, unknown>;
+  /** deprecated appCapabilities.availableDisplayModes seen in ui/initialize */
+  deprecatedAppDisplayModes?: unknown;
+  /** view-state persistence telemetry (ui/set-view-state) */
+  viewStateSaves?: number;
+  viewStateClears?: number;
+  viewStateLastBytes?: number | null;
+  viewStateCurrentPresent?: boolean;
+  /** remount round-trip verification (--remount) */
+  remount?: {
+    requested: boolean;
+    completed?: boolean;
+    restoredMatches?: boolean;
+    restoredBytes?: number | null;
+    hasState?: boolean;
+    error?: string;
+  };
   /** endpoint URL for HTTP targets; undefined for stdio (nothing to hash) */
   serverEndpoint?: string;
   /** problem found by static scan of a CSP <meta> tag in the app HTML */
@@ -326,6 +363,9 @@ export interface ProbeBeacon {
   egressAttempted?: boolean;
   egressBlockedByCsp?: boolean;
   egressSucceeded?: boolean;
+  viewStateAttempted?: boolean;
+  viewStateAccepted?: boolean;
+  viewStateError?: string;
 }
 
 /** Everything the fixture server records about the connecting host. All
@@ -364,6 +404,7 @@ export interface HostObservations {
   escapedReplySeen?: boolean;
   escapedReplyMethod?: string;
   escapedDoneAt?: number;
+  probeV220?: boolean;
 }
 
 export interface HostCheckResult {
@@ -375,7 +416,8 @@ export interface HostCheckResult {
     | "tool-result-meta-preserved"
     | "app-call-relayed"
     | "sandbox-origin-and-csp"
-    | "nav-escape-blocked";
+    | "nav-escape-blocked"
+    | "v220-view-state-accepted";
   title: string;
   /** the authoritative outcome — INCONCLUSIVE is never counted as failed */
   verdict: "pass" | "fail" | "inconclusive";

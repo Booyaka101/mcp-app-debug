@@ -1,10 +1,18 @@
 # Changelog
 
-## 0.11.2 (2026-12-30)
+## 0.12.0 (2027-01-01)
 
-### Fixed
+### Added
 
-- Validated incoming `postMessage` response IDs (`typeof d.id === "number"`) and pending callbacks (`typeof r === "function"`) in `src/app/probe.html` before invoking the stored resolver.
+- **View state persistence (`ui/set-view-state`) and remount testing (`--view-state`, `--remount`).** Wires `AppBridge.onsetviewstate` and `hostCapabilities.viewState` (`maxBytes: 65536`) in trusted mode with per-instance in-memory state storage (omitted in strict mode so apps receive `-32601 Method not found`). Adds `--view-state <json>` to seed initial `hostContext.viewState` before `ui/initialize` (exits `2` on invalid JSON or non-object), `--remount` to unmount and remount instance #1 carrying the latest saved state while verifying canonical JSON restoration, and a `Remount` button in the host-page header (`src/web/host-page.ts`, `src/host.ts`, `src/cli.ts`, `src/types.ts`).
+- **Resource-driven display mode negotiation.** Extracts `_meta.ui.availableDisplayModes`, `_meta.ui.preferredDisplayMode`, and `_meta.ui.prefersBorder` from `ui://` resources (`src/mcp.ts`), derives initial `hostContext.availableDisplayModes` and `displayMode` via `getViewDisplayModes()` and `getPreferredDisplayMode()`, validates `ui/request-display-mode` requests against allowed modes (emitting `host-context-changed` on valid switches), and logs deprecated `appCapabilities.availableDisplayModes` on `ui/initialize`.
+- **Check 14 (`ui-metadata-v220`).** Default diagnostic validating tool/resource `_meta.ui` placement and schema (`CHECK_NUMBERS: 14`, panel chip `v2.2.0 meta`, evidence filter in `src/profile-run.ts`). Fails on resource-only keys (`csp`, `permissions`, `domain`, `prefersBorder`, `availableDisplayModes`, `preferredDisplayMode`) placed on tools, invalid display modes or `preferredDisplayMode` missing from `availableDisplayModes`, non-boolean `prefersBorder`, invalid permission keys or non-`{}` values (rejecting booleans and `clipboard-write`), invalid tool `visibility`, malformed `entrypoints`, and remount restoration mismatches. Passes with explicit deprecation detail on `appCapabilities.availableDisplayModes` or flat-only `_meta["ui/resourceUri"]` (without warning on the dual-key alias emitted by `registerAppTool`), and reports observed `ui/set-view-state` saves/clears and `--remount` restoration.
+- **Opt-in host conformance probe (`--probe-v220`).** Leaves the default 7/7 host checks unchanged. Under `--probe-v220`, advertises `availableDisplayModes: ["inline", "fullscreen"]` and `preferredDisplayMode: "inline"` on `probe.html`, calls `ui/set-view-state({ state: { probe: 1 } })`, and grades `v220-view-state-accepted` PASS if accepted, FAIL on `-32601`/error/timeout, and INCONCLUSIVE if uninitialized (`src/cli.ts`, `src/fixture-server.ts`, `src/host-checks.ts`, `src/app/probe.html`).
+
+### Changed & Tests
+
+- Refactored shared `mountBridge` helper in `src/web/host-page.ts` for instance #1, remount, and instance #2, reused `canonicalJson` from `src/cassette-types.ts` for remount comparison, and updated CLI help and README `deploymentMode: '3p'` honesty note from `v2.1.0` to `v2.2.0`.
+- Added 19 unit assertions in `test/checks-unit.ts` (105 assertions, 168 total across all 3 unit suites), 5 scenarios in `test/broken-server.mjs` (`v220-stateful`, `v220-state-clear`, `v220-misplaced-csp`, `v220-bad-meta`, `v220-deprecated`), `--v220` in `test/fake-host.mjs`, E2E tests in `test/run-scenarios.mjs` (covering `--remount`, `null` clear, display mode negotiation, strict `-32601`, cassette frames, CLI guards, and `--probe-v220`), and updated matrix row count expectations to 13/14 (including `.github/workflows/ci.yml`).
 
 ## 0.11.1 (2026-12-26)
 
