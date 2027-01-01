@@ -1291,24 +1291,45 @@ await profileCase("profile-all-aggregator-matrix", {
     const hasSetViewState = entries.some(
       (e) => e.channel === "postMessage" && e.message?.method === "ui/set-view-state",
     );
-    const hasDisplayReq = entries.some(
+    const displayReqs = entries.filter(
       (e) => e.channel === "postMessage" && e.message?.method === "ui/request-display-mode",
     );
-    if (!hasSetViewState || !hasDisplayReq) {
+    const pipReq = displayReqs.find((e) => e.message?.params?.mode === "pip");
+    const inlineReq = displayReqs.find((e) => e.message?.params?.mode === "inline");
+    const pipRes = pipReq
+      ? entries.find((e) => e.channel === "postMessage" && e.dir === "host→app" && e.message?.id === pipReq.message.id)
+      : undefined;
+    const inlineRes = inlineReq
+      ? entries.find((e) => e.channel === "postMessage" && e.dir === "host→app" && e.message?.id === inlineReq.message.id)
+      : undefined;
+    const modesOk = pipRes?.message?.result?.mode === "fullscreen" && inlineRes?.message?.result?.mode === "inline";
+    if (!hasSetViewState || !modesOk) {
       fail("v220-cassette-frames", [
-        `expected ui/set-view-state (${hasSetViewState}) and ui/request-display-mode (${hasDisplayReq}) frames in cassette`,
+        `expected ui/set-view-state (${hasSetViewState}), pip->fullscreen (${pipRes?.message?.result?.mode}), inline->inline (${inlineRes?.message?.result?.mode})`,
       ]);
     } else {
-      console.log("ok   v220-cassette-frames (recorded ui/set-view-state + ui/request-display-mode)");
+      console.log("ok   v220-cassette-frames (ui/set-view-state + display-mode pip->fullscreen, inline->inline)");
     }
 
+    const strictLog = path.join(dir, "strict.ndjson");
     const strictRun = await runCli([
-      "http://localhost:3442/mcp", "--json", "--timeout", "10", "--mode", "strict",
+      "http://localhost:3442/mcp", "--json", "--timeout", "10", "--mode", "strict", "--log-file", strictLog,
     ]);
     assertReport("v220-strict-rejects-view-state", strictRun.code, strictRun.stdout, {
       mustFail: ["tool-call"],
       mustPass: ["resource-uri", "csp", "ui-initialize", "ui-ready", "ui-metadata-v220"],
     });
+    const strictRaw = await readFile(strictLog, "utf-8");
+    const strictEntries = strictRaw.trim().split("\n").map((l) => JSON.parse(l));
+    const vsReq = strictEntries.find((e) => e.method === "ui/set-view-state" && e.dir === "app→host");
+    const vsErr = vsReq
+      ? strictEntries.find((e) => e.dir === "host→app" && e.id === vsReq.id && e.payload?.includes("-32601"))
+      : undefined;
+    if (!vsErr) {
+      fail("v220-strict-32601", [`expected -32601 reply to ui/set-view-state in strict mode (req id=${vsReq?.id})`]);
+    } else {
+      console.log("ok   v220-strict-32601 (ui/set-view-state rejected with -32601)");
+    }
   } finally {
     server.kill();
     await rm(dir, { recursive: true, force: true }).catch(() => {});

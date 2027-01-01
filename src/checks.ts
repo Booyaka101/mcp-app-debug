@@ -411,7 +411,11 @@ export function evaluateUiMetadataV220Check(state: HarnessState): CheckResult {
       "deprecated: appCapabilities.availableDisplayModes sent in ui/initialize (move to resource _meta.ui.availableDisplayModes)",
     );
   }
-  if (toolMeta && Object.prototype.hasOwnProperty.call(toolMeta, "ui/resourceUri")) {
+  if (
+    toolMeta &&
+    Object.prototype.hasOwnProperty.call(toolMeta, "ui/resourceUri") &&
+    !(toolUi && typeof toolUi.resourceUri === "string" && toolUi.resourceUri.length > 0)
+  ) {
     notes.push(
       'deprecated: flat _meta["ui/resourceUri"] on tool (migrate to _meta.ui.resourceUri)',
     );

@@ -178,7 +178,7 @@ Exit codes:
 Notes:
   --protocol auto (default) probes server/discover first (2026-07-28, stateless)
   and falls back to the 2025-11-25 initialize handshake — both revisions get the
-  same 7 diagnostics. Forcing a revision the server does not support exits 2 and
+  same 9 default diagnostics. Forcing a revision the server does not support exits 2 and
   names what the server actually offers.
 
   '3p' is accepted for compatibility but deploymentMode does not exist in the MCP
@@ -352,7 +352,7 @@ const hostProgram = new Command();
 hostProgram
   .name("mcp-app-debug host")
   .description(
-    "Host-conformance mode: serve a conformant MCP Apps fixture server and grade the host that connects (7 PASS/FAIL/INCONCLUSIVE checks)",
+    "Host-conformance mode: serve a conformant MCP Apps fixture server and grade the host that connects (7 default PASS/FAIL/INCONCLUSIVE checks, plus optional --probe-nav-escape and --probe-v220)",
   )
   .version(__APP_VERSION__)
   .option(

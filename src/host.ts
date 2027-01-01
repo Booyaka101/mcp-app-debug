@@ -628,10 +628,12 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
   };
 
   let remountTriggered = false;
+  let remountTimer: ReturnType<typeof setTimeout> | undefined;
   const maybeRemount = () => {
     if (!opts.remount || remountTriggered || pageClosed) return;
     remountTriggered = true;
-    setTimeout(() => {
+    remountTimer = setTimeout(() => {
+      remountTimer = undefined;
       if (pageClosed) return;
       page
         .evaluate(() => (globalThis as { __mcpRemount?: () => Promise<void> }).__mcpRemount?.())
@@ -1032,6 +1034,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     const finish = () => {
       clearInterval(poll);
       clearTimeout(timer);
+      if (remountTimer) clearTimeout(remountTimer);
       resolve();
     };
   });

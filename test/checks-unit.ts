@@ -16,7 +16,6 @@ import {
   evaluateChecks,
   evaluateCspProbeCheck,
   evaluateProfileChecks,
-  evaluateUiMetadataV220Check,
   statusOf,
 } from "../src/checks.js";
 import { evaluateHostChecks } from "../src/host-checks.js";
@@ -754,20 +753,9 @@ assertHostCheck(
 
 /* ------------------------------------------- 14 ui-metadata-v220 */
 
-function v220Check(
-  name: string,
-  state: Partial<HarnessState>,
-  expectStatus: string,
-  expectSubstring: string,
-): void {
-  const merged = { ...baseState(), ...state } as HarnessState;
-  assertCheck(name, [evaluateUiMetadataV220Check(merged)], "ui-metadata-v220", expectStatus, expectSubstring);
-}
+coreCheck("14 passes on empty v2.2.0 metadata", {}, "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
 
-v220Check("14 passes on empty v2.2.0 metadata", {}, "pass", "valid v2.2.0 metadata");
-
-v220Check(
-  "14 passes on compliant v2.2.0 tool and resource metadata",
+coreCheck("14 passes on compliant v2.2.0 tool and resource metadata",
   {
     toolMeta: {
       ui: {
@@ -781,12 +769,9 @@ v220Check(
     resourcePrefersBorder: true,
     resourcePermissions: { camera: {}, microphone: {}, geolocation: {}, clipboardWrite: {} },
   },
-  "pass",
-  "valid v2.2.0 metadata",
-);
+  "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
 
-v220Check(
-  "14 fails when tool declares resource-only _meta.ui keys",
+coreCheck("14 fails when tool declares resource-only _meta.ui keys",
   {
     toolMeta: {
       ui: {
@@ -796,105 +781,71 @@ v220Check(
       },
     },
   },
-  "fail",
-  "tool declares resource-only _meta.ui key(s) [csp, prefersBorder]",
-);
+  "ui-metadata-v220", "fail", "tool declares resource-only _meta.ui key(s) [csp, prefersBorder]");
 
-v220Check(
-  "14 fails when preferredDisplayMode is absent from availableDisplayModes",
+coreCheck("14 fails when preferredDisplayMode is absent from availableDisplayModes",
   {
     resourceAvailableDisplayModes: ["inline"],
     resourcePreferredDisplayMode: "fullscreen",
   },
-  "fail",
-  'preferredDisplayMode "fullscreen" is not listed in availableDisplayModes [inline]',
-);
+  "ui-metadata-v220", "fail", 'preferredDisplayMode "fullscreen" is not listed in availableDisplayModes [inline]');
 
-v220Check(
-  "14 fails on unknown display mode",
+coreCheck("14 fails on unknown display mode",
   { resourceAvailableDisplayModes: ["inline", "modal"] },
-  "fail",
-  'invalid mode(s) ["modal"]',
-);
+  "ui-metadata-v220", "fail", 'invalid mode(s) ["modal"]');
 
-v220Check(
-  "14 fails on invalid prefersBorder type",
+coreCheck("14 fails on invalid prefersBorder type",
   { resourcePrefersBorder: "yes" },
-  "fail",
-  "prefersBorder must be a boolean",
-);
+  "ui-metadata-v220", "fail", "prefersBorder must be a boolean");
 
-v220Check(
-  "14 fails on kebab-case clipboard-write permission key",
+coreCheck("14 fails on kebab-case clipboard-write permission key",
   { resourcePermissions: { "clipboard-write": {} } },
-  "fail",
-  'key "clipboard-write" is invalid',
-);
+  "ui-metadata-v220", "fail", 'key "clipboard-write" is invalid');
 
-v220Check(
-  "14 fails on boolean permission value",
+coreCheck("14 fails on boolean permission value",
   { resourcePermissions: { camera: true } },
-  "fail",
-  "permissions.camera must be {}",
-);
+  "ui-metadata-v220", "fail", "permissions.camera must be {}");
 
-v220Check(
-  "14 fails on non-empty permission object value",
+coreCheck("14 fails on non-empty permission object value",
   { resourcePermissions: { camera: { exact: true } } },
-  "fail",
-  "permissions.camera must be {}",
-);
+  "ui-metadata-v220", "fail", "permissions.camera must be {}");
 
-v220Check(
-  "14 fails on invalid tool visibility value",
+coreCheck("14 fails on invalid tool visibility value",
   { toolMeta: { ui: { resourceUri: "ui://a", visibility: ["model", "admin"] } } },
-  "fail",
-  'invalid value(s) ["admin"]',
-);
+  "ui-metadata-v220", "fail", 'invalid value(s) ["admin"]');
 
-v220Check(
-  "14 fails on malformed tool entrypoint",
+coreCheck("14 fails on malformed tool entrypoint",
   { toolMeta: { ui: { resourceUri: "ui://a", entrypoints: [{ type: "sidebar" }] } } },
-  "fail",
-  'entrypoints[0] must have type "global", "thread", or "<reverse-domain>/<name>"',
-);
+  "ui-metadata-v220", "fail", 'entrypoints[0] must have type "global", "thread", or "<reverse-domain>/<name>"');
 
-v220Check(
-  "14 passes with deprecation notice on appCapabilities.availableDisplayModes",
+coreCheck("14 passes with deprecation notice on appCapabilities.availableDisplayModes",
   { deprecatedAppDisplayModes: ["inline", "fullscreen"] },
-  "pass",
-  "deprecated: appCapabilities.availableDisplayModes",
-);
+  "ui-metadata-v220", "pass", "deprecated: appCapabilities.availableDisplayModes");
 
-v220Check(
-  "14 passes with deprecation notice on flat _meta['ui/resourceUri']",
+coreCheck("14 passes with deprecation notice on flat _meta['ui/resourceUri']",
   { toolMeta: { "ui/resourceUri": "ui://legacy/app.html" } },
-  "pass",
-  'deprecated: flat _meta["ui/resourceUri"]',
-);
+  "ui-metadata-v220", "pass", 'deprecated: flat _meta["ui/resourceUri"]');
 
-v220Check(
-  "14 reports viewState saves and remount restoration on pass",
+coreCheck("14 stays clean when registerAppTool mirrors flat ui/resourceUri alongside _meta.ui.resourceUri",
+  { toolMeta: { ui: { resourceUri: "ui://app/index.html" }, "ui/resourceUri": "ui://app/index.html" } },
+  "ui-metadata-v220", "pass", "valid v2.2.0 metadata");
+
+coreCheck("14 reports viewState saves and remount restoration on pass",
   {
     viewStateSaves: 2,
     viewStateLastBytes: 42,
     viewStateCurrentPresent: true,
     remount: { requested: true, completed: true, restoredMatches: true, restoredBytes: 42, hasState: true },
   },
-  "pass",
-  "remount restored viewState (42 bytes)",
-);
+  "ui-metadata-v220", "pass", "remount restored viewState (42 bytes)");
 
-v220Check(
-  "14 fails when remount viewState does not match saved state",
+coreCheck("14 fails when remount viewState does not match saved state",
   {
     viewStateSaves: 1,
     viewStateLastBytes: 12,
     remount: { requested: true, completed: true, restoredMatches: false, restoredBytes: 12, hasState: true },
   },
-  "fail",
-  "remount viewState mismatch",
-);
+  "ui-metadata-v220", "fail", "remount viewState mismatch");
 
 /* ------------------------------------------- host check 9 (--probe-v220) */
 

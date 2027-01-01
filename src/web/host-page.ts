@@ -22,6 +22,7 @@ import {
 import type { JSONRPCMessage, Transport } from "@modelcontextprotocol/client";
 import {
   FaultyTransport,
+  canonicalJson,
   hasActiveFaults,
   type FaultConfig,
   type FaultEvent,
@@ -777,8 +778,8 @@ async function main(): Promise<void> {
     try {
       await initialReadyAndDelivered;
       const expectedViewState = viewStateByInstance.get(1) ?? null;
-      const expectedJson = JSON.stringify(expectedViewState);
-      const expectedBytes = expectedViewState === null ? 0 : utf8Bytes(expectedJson);
+      const expectedJson = canonicalJson(expectedViewState);
+      const expectedBytes = expectedViewState === null ? 0 : utf8Bytes(JSON.stringify(expectedViewState));
 
       if (current1) {
         await current1.bridge.close().catch(() => {});
@@ -823,7 +824,7 @@ async function main(): Promise<void> {
       }
       const restoredMatches =
         config.mode === "trusted"
-          ? sawInitResult && JSON.stringify(observedViewState ?? null) === expectedJson
+          ? sawInitResult && canonicalJson(observedViewState ?? null) === expectedJson
           : undefined;
       log({
         ts: now(),
@@ -1036,18 +1037,17 @@ function registerProxyHandlers(bridge: AppBridge, ctx: InstanceRuntimeContext): 
     return { mode: current };
   };
   bridge.onsetviewstate = async ({ state }) => {
-    const next = state === null ? null : state;
-    ctx.viewStateByInstance.set(ctx.instance, next);
-    const bytes = next === null ? 0 : utf8Bytes(JSON.stringify(next));
-    const status = next === null ? "cleared" : "saved";
+    ctx.viewStateByInstance.set(ctx.instance, state);
+    const bytes = state === null ? 0 : utf8Bytes(JSON.stringify(state));
+    const status = state === null ? "cleared" : "saved";
     log({
       ts: now(),
       dir: "event",
       kind: "event",
       method: "ui-set-view-state",
       marker: "ui-set-view-state",
-      payload: next === null ? "viewState cleared (0 bytes)" : `viewState saved (${bytes} bytes)`,
-      data: { status, bytes, hasState: next !== null },
+      payload: state === null ? "viewState cleared (0 bytes)" : `viewState saved (${bytes} bytes)`,
+      data: { status, bytes, hasState: state !== null },
       ...tagMeta(),
     });
     return {};
