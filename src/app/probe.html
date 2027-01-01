@@ -113,8 +113,8 @@
           const d = e.data;
           if (!d || d.jsonrpc !== "2.0") return;
           if (d.id !== undefined && (d.result !== undefined || d.error !== undefined)) {
-            const r = pending.get(d.id);
-            if (r) { pending.delete(d.id); r(d); }
+            const r = typeof d.id === "number" ? pending.get(d.id) : undefined;
+            if (typeof r === "function") { pending.delete(d.id); r(d); }
             return;
           }
           if (d.method === "ping" && d.id !== undefined) {
