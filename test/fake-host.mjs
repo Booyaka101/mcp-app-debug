@@ -20,8 +20,9 @@
  *              undeclared cross-origin fetches leak out to /undeclared-egress.
  * --vulnerable-relay  serves a pre-2.14.0 proxy iframe without a load /
  *              navigation relay guard (GHSA-h9j8-vj8g-v3gg).
+ * --v220       advertises viewState capability and accepts ui/set-view-state.
  *
- * Usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay]
+ * Usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay|--v220]
  */
 import { readFile } from "node:fs/promises";
 import http from "node:http";
@@ -35,10 +36,11 @@ const listOnly = args.includes("--list-only");
 const rejectInit = args.includes("--reject-init");
 const noCsp = args.includes("--no-csp");
 const vulnerableRelay = args.includes("--vulnerable-relay");
+const v220 = args.includes("--v220");
 const url = args.find((a) => !a.startsWith("--"));
 if (!url) {
   console.error(
-    "usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay]",
+    "usage: node test/fake-host.mjs <fixture-url> [--drop|--list-only|--reject-init|--no-csp|--vulnerable-relay|--v220]",
   );
   process.exit(2);
 }
@@ -155,6 +157,7 @@ const cfg = {
   permissions: uiMeta.permissions,
   toolResult,
   rejectInit,
+  v220,
 };
 const hostPageHtml = `<!doctype html><html><head><meta charset="utf-8"><title>fake-host</title></head>
 <body><script>
@@ -181,9 +184,19 @@ window.addEventListener("message", async (e) => {
     reply({ jsonrpc: "2.0", id: d.id, result: {
       protocolVersion: d.params?.protocolVersion ?? "2026-01-26",
       hostInfo: { name: "fake-host", version: "0.5.0" },
-      hostCapabilities: { serverTools: {} },
-      hostContext: { theme: "light", platform: "web", displayMode: "inline", availableDisplayModes: ["inline"] },
+      hostCapabilities: CFG.v220 ? { serverTools: {}, viewState: { maxBytes: 65536 } } : { serverTools: {} },
+      hostContext: CFG.v220
+        ? { theme: "light", platform: "web", displayMode: "inline", availableDisplayModes: ["inline", "fullscreen"], viewState: null }
+        : { theme: "light", platform: "web", displayMode: "inline", availableDisplayModes: ["inline"] },
     } });
+    return;
+  }
+  if (d.method === "ui/set-view-state" && d.id !== undefined) {
+    if (CFG.v220) {
+      reply({ jsonrpc: "2.0", id: d.id, result: {} });
+    } else {
+      reply({ jsonrpc: "2.0", id: d.id, error: { code: -32601, message: "Method not found" } });
+    }
     return;
   }
   if (d.method === "ui/notifications/initialized") {
@@ -235,6 +248,7 @@ const modeLabel = [
   drop && "--drop",
   noCsp && "--no-csp",
   vulnerableRelay && "--vulnerable-relay",
+  v220 && "--v220",
 ].filter(Boolean).join(" ") || "conformant";
 console.error(`fake-host: done (${modeLabel})`);
 process.exit(0);

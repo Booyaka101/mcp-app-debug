@@ -27,6 +27,7 @@ export interface HostModeOptions {
   windowSec: number;
   json: boolean;
   probeNavEscape?: boolean;
+  probeV220?: boolean;
 }
 
 const RESOURCE_MIME = "text/html;profile=mcp-app";
@@ -126,6 +127,9 @@ function recordBeacon(fx: Fixture, via: ProbeBeacon["via"], raw: unknown): void 
     egressAttempted: typeof p.egressAttempted === "boolean" ? p.egressAttempted : undefined,
     egressBlockedByCsp: typeof p.egressBlockedByCsp === "boolean" ? p.egressBlockedByCsp : undefined,
     egressSucceeded: typeof p.egressSucceeded === "boolean" ? p.egressSucceeded : undefined,
+    viewStateAttempted: typeof p.viewStateAttempted === "boolean" ? p.viewStateAttempted : undefined,
+    viewStateAccepted: typeof p.viewStateAccepted === "boolean" ? p.viewStateAccepted : undefined,
+    viewStateError: readRpcError(p.viewStateError),
   };
   fx.obs.beacons.push(beacon);
   fx.log(
@@ -133,7 +137,8 @@ function recordBeacon(fx: Fixture, via: ProbeBeacon["via"], raw: unknown): void 
       `topAccessible=${beacon.topAccessible ?? "?"}` +
       (beacon.phase === "final"
         ? ` initializeAnswered=${beacon.uiInitializeAnswered} sawToolResult=${beacon.sawToolResult} probeToken=${beacon.probeToken ? "present" : "MISSING"}` +
-          (beacon.egressAttempted ? ` egressBlocked=${Boolean(beacon.egressBlockedByCsp)}` : "")
+          (beacon.egressAttempted ? ` egressBlocked=${Boolean(beacon.egressBlockedByCsp)}` : "") +
+          (beacon.viewStateAttempted ? ` viewStateAccepted=${Boolean(beacon.viewStateAccepted)}` : "")
         : ""),
   );
   fx.onEvent();
@@ -481,6 +486,7 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
     beacons: [],
     reportCalls: 0,
     ...(opts.probeNavEscape ? { probeNavEscape: true, escapedToolCalls: 0 } : {}),
+    ...(opts.probeV220 ? { probeV220: true } : {}),
   };
   const printed = new Set<string>();
   const stderrLog = (line: string) =>
@@ -575,6 +581,9 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
       connectDomains: [beaconOrigin],
       ...(opts.probeNavEscape ? { frameDomains: [beaconOrigin] } : {}),
     },
+    ...(opts.probeV220
+      ? { availableDisplayModes: ["inline", "fullscreen"], preferredDisplayMode: "inline" }
+      : {}),
     // Only meaningful for HTTP: the value scan mode's ui-domain check derives
     // for this exact endpoint spelling. stdio has no endpoint URL to hash.
     ...(opts.stdio ? {} : { domain: claudeDomain(fixtureLabel) }),
@@ -594,6 +603,7 @@ export async function runHostConformance(opts: HostModeOptions): Promise<number>
             escapedBeaconUrl: `${beaconOrigin}/escaped-beacon`,
           }
         : {}),
+      ...(opts.probeV220 ? { probeV220: true } : {}),
       version: __APP_VERSION__,
     }).replace(/</g, "\\u003c"),
   );

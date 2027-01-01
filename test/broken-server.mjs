@@ -55,6 +55,11 @@ const SCENARIOS = [
   "nav-escape",
   "history-escape",
   "view-tools",
+  "v220-stateful",
+  "v220-state-clear",
+  "v220-misplaced-csp",
+  "v220-bad-meta",
+  "v220-deprecated",
 ];
 const STATELESS_SCENARIOS = ["ok", "bad-uri", "no-ready", "tool-error", "discover-missing", "no-ui-extension"];
 const stdioMode = process.argv.includes("--stdio");
@@ -124,6 +129,23 @@ function buildServer() {
   const actualUri = scenario === "bad-uri" ? "ui://broken/elsewhere.html" : declaredUri;
 
   const toolIsError = scenario === "tool-error";
+  const toolUiMeta =
+    scenario === "v220-misplaced-csp"
+      ? { resourceUri: declaredUri, csp: { resourceDomains: ["https://cdn.example.com"] } }
+      : scenario === "v220-stateful"
+        ? {
+            resourceUri: declaredUri,
+            visibility: ["model", "app"],
+            entrypoints: [{ type: "global" }, { type: "com.example/widget" }],
+          }
+        : scenario === "v220-bad-meta"
+          ? {
+              resourceUri: declaredUri,
+              visibility: ["model", "invalid"],
+              entrypoints: [{ type: "not-reverse-domain" }],
+            }
+          : { resourceUri: declaredUri };
+  const extraFlatMeta = scenario === "v220-deprecated" ? { "ui/resourceUri": declaredUri } : {};
   registerAppTool(
     server,
     "poke",
@@ -131,7 +153,7 @@ function buildServer() {
       title: "Poke",
       description: "Returns a poke (or an error, in tool-error scenario).",
       inputSchema: {},
-      _meta: { ui: { resourceUri: declaredUri } },
+      _meta: { ui: toolUiMeta, ...extraFlatMeta },
     },
     async () => ({
       content: [{ type: "text", text: toolIsError ? "boom" : "poke!" }],
@@ -202,6 +224,49 @@ function buildServer() {
         afterInit: `post({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: {} });`,
       });
       break;
+    case "v220-stateful":
+      html = appHtml({
+        autoCallTool: "poke",
+        awaitInit: false,
+        afterInit: `
+          const initRes = await init;
+          const ctx = (initRes.result && initRes.result.hostContext) || {};
+          const caps = (initRes.result && initRes.result.hostCapabilities) || {};
+          const pre = document.createElement("pre");
+          pre.id = "v220-state";
+          pre.textContent = JSON.stringify({
+            displayMode: ctx.displayMode,
+            availableDisplayModes: ctx.availableDisplayModes,
+            viewState: ctx.viewState,
+            hasViewStateCap: Boolean(caps.viewState),
+          });
+          document.body.appendChild(pre);
+          // Test display-mode negotiation (pip rejected -> stay fullscreen; inline allowed)
+          const rBad = await request("ui/request-display-mode", { mode: "pip" });
+          const rGood = await request("ui/request-display-mode", { mode: "inline" });
+          pre.dataset.modes = JSON.stringify({ bad: rBad.result && rBad.result.mode, good: rGood.result && rGood.result.mode });
+          // Save viewState once (so remount restores it); strict mode returns -32601 cleanly.
+          const vs = await request("ui/set-view-state", { state: { count: 2, tab: "saved" } });
+          pre.dataset.vs = JSON.stringify(vs.error ? { error: vs.error.code } : { ok: true });
+        `,
+      });
+      break;
+    case "v220-state-clear":
+      html = appHtml({
+        autoCallTool: "poke",
+        afterInit: `await request("ui/set-view-state", { state: null });`,
+      });
+      break;
+    case "v220-deprecated":
+      html = appHtml({
+        autoCallTool: "poke",
+        initParams: {
+          protocolVersion: "2026-01-26",
+          appInfo: { name: "deprecated-app", version: "1.0.0" },
+          appCapabilities: { availableDisplayModes: ["inline", "fullscreen"] },
+        },
+      });
+      break;
     default:
       html = appHtml({ autoCallTool: "poke" });
   }
@@ -212,7 +277,24 @@ function buildServer() {
   const uiMeta =
     scenario === "bad-domain"
       ? { ui: { domain: claudeDomain(`http://localhost:${port}/mcp/`) } }
-      : undefined;
+      : scenario === "v220-stateful"
+        ? {
+            ui: {
+              availableDisplayModes: ["inline", "fullscreen"],
+              preferredDisplayMode: "fullscreen",
+              prefersBorder: true,
+              permissions: { clipboardWrite: {} },
+            },
+          }
+        : scenario === "v220-bad-meta"
+          ? {
+              ui: {
+                availableDisplayModes: ["inline"],
+                preferredDisplayMode: "fullscreen",
+                permissions: { "clipboard-write": true },
+              },
+            }
+          : undefined;
   registerAppResource(server, actualUri, actualUri, { mimeType: mime }, async () => ({
     contents: [{ uri: actualUri, mimeType: mime, text: html, ...(uiMeta ? { _meta: uiMeta } : {}) }],
   }));

@@ -57,6 +57,10 @@ export interface HostOptions {
   protocol: ProtocolChoice;
   tool?: string;
   args?: string;
+  /** initial McpUiHostContext.viewState object seeded before ui/initialize */
+  initialViewState?: Record<string, unknown>;
+  /** unmount and remount instance #1 carrying saved viewState */
+  remount?: boolean;
   mode: "trusted" | "strict";
   modeNote?: string;
   timeoutSec: number;
@@ -159,6 +163,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     cspViolations: [],
     appToolCalls: [],
     appToolCallAttempts: 0,
+    ...(opts.remount ? { remount: { requested: true } } : {}),
   };
   const serverLabel = targetLabel(opts.connect);
   // only HTTP targets have a URL for hosts to derive an app origin from
@@ -255,6 +260,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
   }
 
   const tool = chosen.tool;
+  state.toolMeta = tool._meta as Record<string, unknown> | undefined;
   if (conn.aggregator) {
     const agg = conn.aggregator;
     state.aggregator = {
@@ -278,6 +284,9 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
   let html: string | null = null;
   let resourceCsp: ResourceCsp | undefined;
   let permissions: unknown;
+  let availableDisplayModes: unknown;
+  let preferredDisplayMode: unknown;
+  let prefersBorder: unknown;
   if (chosen.resourceUri) {
     const fetched = await fetchUiResource(conn, chosen.resourceUri);
     state.resourceOk = fetched.ok;
@@ -286,16 +295,27 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     state.resourceError = fetched.error;
     state.resourceCsp = fetched.csp;
     state.resourceDomain = fetched.domain;
+    state.resourcePermissions = fetched.permissions;
+    state.resourceAvailableDisplayModes = fetched.availableDisplayModes;
+    state.resourcePreferredDisplayMode = fetched.preferredDisplayMode;
+    state.resourcePrefersBorder = fetched.prefersBorder;
     resourceCsp = fetched.csp as ResourceCsp | undefined;
     permissions = fetched.permissions;
+    availableDisplayModes = fetched.availableDisplayModes;
+    preferredDisplayMode = fetched.preferredDisplayMode;
+    prefersBorder = fetched.prefersBorder;
     if (fetched.html !== undefined && fetched.ok) {
       html = fetched.html;
       state.metaCspIssue = scanMetaCspForFrameAncestors(html);
     }
+    const modeDetail =
+      fetched.availableDisplayModes !== undefined
+        ? `, displayModes=${truncatePayload(fetched.availableDisplayModes)}`
+        : "";
     early({
       ts: 0, dir: "server", kind: "event", method: "resources/read",
       payload: fetched.ok
-        ? `${fetched.mimeType}, ${fetched.bytes} bytes${fetched.csp ? `, csp=${truncatePayload(fetched.csp)}` : ""}`
+        ? `${fetched.mimeType}, ${fetched.bytes} bytes${fetched.csp ? `, csp=${truncatePayload(fetched.csp)}` : ""}${modeDetail}`
         : `FAILED: ${fetched.error}`,
     });
   }
@@ -412,8 +432,13 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
       mimeType: state.resourceMime,
       csp: resourceCsp,
       permissions,
+      availableDisplayModes,
+      preferredDisplayMode,
+      prefersBorder,
       error: state.resourceError,
     },
+    ...(opts.initialViewState !== undefined ? { initialViewState: opts.initialViewState } : {}),
+    ...(opts.remount ? { remount: true } : {}),
     serverCapabilities: conn.mcp.getServerCapabilities(),
     backlog,
   };
@@ -602,9 +627,33 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     pushToPanel(entry);
   };
 
+  let remountTriggered = false;
+  let remountTimer: ReturnType<typeof setTimeout> | undefined;
+  const maybeRemount = () => {
+    if (!opts.remount || remountTriggered || pageClosed) return;
+    remountTriggered = true;
+    remountTimer = setTimeout(() => {
+      remountTimer = undefined;
+      if (pageClosed) return;
+      page
+        .evaluate(() => (globalThis as { __mcpRemount?: () => Promise<void> }).__mcpRemount?.())
+        .catch((e) => {
+          state.remount = {
+            requested: true,
+            completed: true,
+            error: e instanceof Error ? e.message : String(e),
+          };
+          pushChecks(false);
+        });
+    }, 300);
+  };
+
   let navProbeStarted = false;
   const maybeNavProbe = () => {
-    if (navProbeStarted || !opts.profile) return;
+    if (navProbeStarted || !opts.profile) {
+      maybeRemount();
+      return;
+    }
     navProbeStarted = true;
     runNavProbe(page, sandbox.origin, state, note, opts.profile.popupsAllowed)
       .catch((e) => {
@@ -613,7 +662,10 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
           error: `navigation probe failed: ${e}`,
         };
       })
-      .finally(() => pushChecks(false));
+      .finally(() => {
+        pushChecks(false);
+        maybeRemount();
+      });
   };
 
   let cspProbeStarted = false;
@@ -668,22 +720,53 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
       state.appToolCallAttempts++;
     }
     const inst2 = entry.instance === 2;
+    const isRemount = entry.remount === true;
     switch (entry.marker) {
       case "html-injected":
         if (inst2) { if (state.instance2) state.instance2.mountedAt = entry.ts; }
-        else state.htmlInjectedAt = entry.ts;
+        else if (!isRemount) state.htmlInjectedAt = entry.ts;
         break;
       case "ui-initialize":
-        if (!inst2) {
+        if (!inst2 && !isRemount) {
           state.uiInitializeAt = entry.ts;
-          const viewTools = (entry.data as { viewToolsCapability?: Record<string, unknown> } | undefined)
-            ?.viewToolsCapability;
-          if (viewTools) state.viewToolsCapability = viewTools;
+          const initData = entry.data as {
+            viewToolsCapability?: Record<string, unknown>;
+            deprecatedAppDisplayModes?: unknown;
+          } | undefined;
+          if (initData?.viewToolsCapability) state.viewToolsCapability = initData.viewToolsCapability;
+          if (initData && "deprecatedAppDisplayModes" in initData) {
+            state.deprecatedAppDisplayModes = initData.deprecatedAppDisplayModes;
+          }
         }
         break;
       case "view-tools-changed":
         if (!inst2) state.viewToolChanges = (state.viewToolChanges ?? 0) + 1;
         break;
+      case "ui-set-view-state":
+        if (!inst2) {
+          const d = (entry.data ?? {}) as { status?: string; bytes?: number };
+          if (d.status === "cleared") {
+            state.viewStateClears = (state.viewStateClears ?? 0) + 1;
+            state.viewStateCurrentPresent = false;
+            state.viewStateLastBytes = 0;
+          } else {
+            state.viewStateSaves = (state.viewStateSaves ?? 0) + 1;
+            state.viewStateCurrentPresent = true;
+            state.viewStateLastBytes = typeof d.bytes === "number" ? d.bytes : null;
+          }
+        }
+        break;
+      case "ui-view-state-remount": {
+        const d = (entry.data ?? {}) as {
+          completed?: boolean;
+          restoredMatches?: boolean;
+          restoredBytes?: number | null;
+          hasState?: boolean;
+          error?: string;
+        };
+        state.remount = { requested: state.remount?.requested ?? false, ...d };
+        break;
+      }
       case "inner-navigated": {
         const d = (entry.data ?? {}) as { reason?: string; to?: string };
         state.sandboxNavigation ??= {
@@ -701,7 +784,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
             state.instance2.uiInitializeRespondedAt = entry.ts;
             state.instance2.uiInitializeError = rejection;
           }
-        } else {
+        } else if (!isRemount) {
           state.uiInitializeRespondedAt = entry.ts;
           state.uiInitializeError = rejection;
         }
@@ -710,7 +793,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
       case "ui-ready":
         if (inst2) {
           if (state.instance2) state.instance2.readyAt = entry.ts;
-        } else {
+        } else if (!isRemount) {
           state.uiReadyAt = entry.ts;
           maybeCspProbe();
           maybeInteract();
@@ -729,7 +812,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
         }
         break;
       case "tool-result-delivered":
-        state.firstToolResultDeliveredAt = entry.ts;
+        if (!isRemount) state.firstToolResultDeliveredAt = entry.ts;
         break;
       case "second-call-sent":
         if (state.secondCall) state.secondCall.sentAt ??= entry.ts;
@@ -935,6 +1018,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
         evaluateChecks(state, opts.profile).every((c) => c.pass) &&
         (evaluateAggregatorCheck(state)?.pass ?? true) &&
         (evaluateCspProbeCheck(state)?.pass ?? true) &&
+        (!opts.remount || state.remount?.completed === true || state.remount?.error !== undefined) &&
         profileResolved()
       ) {
         allPassSince ??= Date.now();
@@ -950,6 +1034,7 @@ export async function runScanOnce(opts: HostOptions): Promise<ScanOutcome> {
     const finish = () => {
       clearInterval(poll);
       clearTimeout(timer);
+      if (remountTimer) clearTimeout(remountTimer);
       resolve();
     };
   });

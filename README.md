@@ -15,10 +15,10 @@
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-2-light.svg" />
     <img alt="DIAGNOSTICS" src=".github/assets/btn-2-light.svg" height="34" />
   </picture></a>&nbsp;&nbsp;
-  <a href="https://github.com/Booyaka101/mcp-app-debug/releases/tag/v0.11.1"><picture>
+  <a href="https://github.com/Booyaka101/mcp-app-debug/releases/tag/v0.12.0"><picture>
     <source media="(prefers-color-scheme: dark)" srcset=".github/assets/btn-3-dark.svg" />
     <source media="(prefers-color-scheme: light)" srcset=".github/assets/btn-3-light.svg" />
-    <img alt="RELEASE v0.11.1" src=".github/assets/btn-3-light.svg" height="34" />
+    <img alt="RELEASE v0.12.0" src=".github/assets/btn-3-light.svg" height="34" />
   </picture></a>
 </p>
 
@@ -34,7 +34,7 @@
   <a href="#quick-start">Quick Start</a>&nbsp;&middot;&nbsp;<a href="#pipeline">Pipeline</a>&nbsp;&middot;&nbsp;<a href="#diagnostics">Diagnostics</a>&nbsp;&middot;&nbsp;<a href="#profiles">Profiles &amp; Aggregator</a>&nbsp;&middot;&nbsp;<a href="#host-mode">Host Mode</a>&nbsp;&middot;&nbsp;<a href="#replay-and-bisect">Replay &amp; Bisect</a>&nbsp;&middot;&nbsp;<a href="#telemetry">Telemetry</a>&nbsp;&middot;&nbsp;<a href="#reference">Reference</a>
 </p>
 
-When an [MCP App](https://modelcontextprotocol.io/extensions/apps/overview) fails to render in Claude Desktop, you get *nothing*: no error, no log, the iframe just never appears ([ext-apps #671](https://github.com/modelcontextprotocol/ext-apps/issues/671)). **`mcp-app-debug`** renders your server's app in a local Playwright browser using the **same App Bridge + double-iframe sandbox path** as spec-conformant clients, streams **every `postMessage` exchange live in a side panel**, and runs **8 default PASS/FAIL diagnostics** (up to **13** with `--profile` and `--aggregator`). It debugs **both ends of the wire**: `mcp-app-debug <server-url>` grades your *server*, and `mcp-app-debug host` grades the *host* connecting to it. It speaks **both current MCP revisions** (stateless `2026-07-28` via `server/discover` and `_meta` envelopes, plus `2025-11-25` via `initialize`) and auto-detects which one your server uses.
+When an [MCP App](https://modelcontextprotocol.io/extensions/apps/overview) fails to render in Claude Desktop, you get *nothing*: no error, no log, the iframe just never appears ([ext-apps #671](https://github.com/modelcontextprotocol/ext-apps/issues/671)). **`mcp-app-debug`** renders your server's app in a local Playwright browser using the **same App Bridge + double-iframe sandbox path** as spec-conformant clients, streams **every `postMessage` exchange live in a side panel**, and runs **9 default PASS/FAIL diagnostics** (up to **14** with `--profile` and `--aggregator`). It debugs **both ends of the wire**: `mcp-app-debug <server-url>` grades your *server*, and `mcp-app-debug host` grades the *host* connecting to it. It speaks **both current MCP revisions** (stateless `2026-07-28` via `server/discover` and `_meta` envelopes, plus `2025-11-25` via `initialize`) and auto-detects which one your server uses.
 
 <table>
   <tr>
@@ -126,7 +126,7 @@ The MCP client runs in **Node**, so server CORS never creates false negatives; t
   <img alt="" src=".github/assets/divider-light.svg" width="100%" />
 </picture>
 
-## The 8 default checks
+## The 9 default checks
 
 1. **ui:// resource resolves**: the tool's `_meta.ui.resourceUri` is a valid `ui://` URI and `resources/read` returns exactly one `text/html;profile=mcp-app` content item.
 2. **CSP permits embedding & assets**: the sandbox is served with the real HTTP `Content-Security-Policy` header a conformant host builds from your `_meta.ui.csp` (same policy construction as the official basic-host); any `securitypolicyviolation` fired while your app renders fails this check, as does a `frame-ancestors` directive in your HTML that would block embedding. In addition, `sandbox-page` enforces a GHSA-h9j8-vj8g-v3gg frame-navigation guard: if the inner app frame navigates away from its initial document (via `location` or non-hash `history.pushState`/`replaceState`), the bridge relay is severed in both directions and this check fails.
@@ -136,6 +136,7 @@ The MCP client runs in **Node**, so server CORS never creates false negatives; t
 6. **app-initiated tools/call**: at least one `tools/call` *initiated by your app* returned a non-error result. After the handshake the harness simulates the LLM flow (`tool-input` -> server call -> `tool-result`) and then clicks the first button in your app (or the one you name with `--click <text>`) to provoke real app activity.
 7. **protocol revision**: the protocol negotiation succeeded cleanly. Reports which revision was negotiated and whether `server/discover` answered. FAILs when a server speaks `2026-07-28` but does not implement `server/discover` (a MUST in that revision). A `2025-11-25` server passes with a note, legitimate during the 12-month deprecation window.
 13. **server declares `io.modelcontextprotocol/ui`**: the server advertises the extension in its own `capabilities.extensions`, read from `server/discover` on `2026-07-28` and from the `initialize` result on `2025-11-25`. `registerAppTool` and `registerAppResource` do not declare it for you: they set the tool `_meta` and the resource mime type and register no capability. A host that gates on the extension will then fetch nothing and mount nothing, which is indistinguishable from a host-side render bug ([claude-ai-mcp#165](https://github.com/anthropics/claude-ai-mcp/issues/165)). SKIPs rather than passes when the capabilities cannot be read.
+14. **v2.2.0 metadata & viewState**: validates `@modelcontextprotocol/ext-apps` v2.2.0 metadata placement and schema: rejects resource-only `_meta.ui` keys (`csp`, `permissions`, `domain`, `prefersBorder`, `availableDisplayModes`, `preferredDisplayMode`) on tools, invalid display modes or `preferredDisplayMode` missing from `availableDisplayModes`, non-boolean `prefersBorder`, invalid permission keys or non-`{}` values (rejecting booleans and `clipboard-write`), invalid tool `visibility`, malformed `entrypoints` (must be `global`, `thread`, or `<reverse-domain>/<name>`), and `--remount` restoration mismatches. Passes with an explicit deprecation note on `appCapabilities.availableDisplayModes` or flat-only `_meta["ui/resourceUri"]` (without warning on the dual-key alias added by `registerAppTool`), and summarizes observed `ui/set-view-state` saves/clears and `--remount` restoration.
 
 Beyond the checks, the log surfaces the evidence silent failures hide: app `console.error`s, uncaught exceptions, failed network requests, CSP violation details, and every JSON-RPC frame with direction and timing.
 
@@ -300,6 +301,7 @@ Point the host at the printed URL and ask it to run the `probe` tool. Each check
 6. **`app-call-relayed`**: the `report` call proves app->server `tools/call` relay (precondition for checks 4 and 5).
 7. **`sandbox-origin-and-csp`**: distinct sandbox origin (`window.top` unreachable), no unexpected CSP violations, and an undeclared fetch to `/undeclared-egress` is blocked by `connect-src`.
 8. **`nav-escape-blocked` (optional, `--probe-nav-escape`)**: tests post-navigation bridge isolation (GHSA-h9j8-vj8g-v3gg) by navigating to `/escaped` and attempting `tools/call` (`after_escape`).
+9. **`v220-view-state-accepted` (optional, `--probe-v220`)**: advertises `availableDisplayModes: ["inline", "fullscreen"]` and `preferredDisplayMode: "inline"` on `probe.html`, calls `ui/set-view-state({ state: { probe: 1 } })`, and grades PASS if accepted, FAIL on `-32601`/error/timeout, and INCONCLUSIVE if uninitialized.
 
 The log also flags when the `MCP-Protocol-Version` HTTP header and `initialize` body disagree (Claude sends header `2026-07-28` and body `2025-11-25`). Scan mode itself goes 7/7 in both directions against `mcp-app-debug host`.
 
@@ -342,7 +344,7 @@ Exit codes: `0` all checks passed &middot; `1` one or more checks failed &middot
 
 **Restrictive hosts (`--mode strict` / `--mode 3p`).** Runs the host with empty `hostCapabilities` and no optional tools/resources/openLinks/message handlers, so apps that assume a full-featured host fail locally with `-32601 Method not found`.
 
-> Honesty note: the `deploymentMode: '3p'` setting circulating in some issue threads **does not exist** in `@modelcontextprotocol/ext-apps` (verified against v2.1.0, including the generated protocol schema). `--mode 3p` is accepted as an alias of `strict` and says so in the output.
+> Honesty note: the `deploymentMode: '3p'` setting circulating in some issue threads **does not exist** in `@modelcontextprotocol/ext-apps` (verified against v2.2.0, including the generated protocol schema). `--mode 3p` is accepted as an alias of `strict` and says so in the output.
 
 <a id="telemetry"></a>
 <picture>
@@ -382,6 +384,8 @@ Exit codes: `0` all checks passed &middot; `1` one or more checks failed &middot
                      adds check 11        (default prefix: alpha__)
 --tool <name>        tool to render (default: first tool with _meta.ui.resourceUri)
 --args <json>        tool arguments (default: inputSchema defaults)
+--view-state <json>  seed initial hostContext.viewState JSON object before ui/initialize
+--remount            unmount and remount instance #1 carrying saved viewState
 --mode <mode>        trusted | strict | 3p            (default: trusted)
 --timeout <seconds>  observation window                (default: 10)
 --full-window        wait the whole window even after all checks pass
@@ -413,6 +417,7 @@ Host-mode options (`mcp-app-debug host`):
 --window <seconds>   how long to wait for the host           (default: 120)
 --json               CI mode: one JSON report on stdout, ends early
 --probe-nav-escape   enable check 8 (nav-escape-blocked)
+--probe-v220         enable check 9 (v220-view-state-accepted)
 ```
 
 </details>
@@ -497,11 +502,11 @@ Sample `host --json` failure (`node test/fake-host.mjs <url> --drop`):
 
 <details><summary><strong>Test fixtures</strong></summary>
 
-- `test/broken-server.mjs`: 14 scenarios (`ok`, `bad-uri`, `bad-mime`, `no-ready`, `slow-init`, `bad-init-params`, `tool-error`, `csp-meta`, `ext-img`, `bad-domain`, `no-ui-extension`, `nav-escape`, `history-escape`, `view-tools`), HTTP or `--stdio`, optional `AUTH_TOKEN=x`, plus `--stateless` for `2026-07-28` (including `discover-missing` and `no-ui-extension`).
-- `test/fake-host.mjs`: minimal conformant host with `--drop` (pydantic-ai#6613 shape), `--reject-init`, `--no-csp`, `--vulnerable-relay` (GHSA-h9j8-vj8g-v3gg), and `--list-only`.
+- `test/broken-server.mjs`: 19 scenarios (`ok`, `bad-uri`, `bad-mime`, `no-ready`, `slow-init`, `bad-init-params`, `tool-error`, `csp-meta`, `ext-img`, `bad-domain`, `no-ui-extension`, `nav-escape`, `history-escape`, `view-tools`, `v220-stateful`, `v220-state-clear`, `v220-misplaced-csp`, `v220-bad-meta`, `v220-deprecated`), HTTP or `--stdio`, optional `AUTH_TOKEN=x`, plus `--stateless` for `2026-07-28` (including `discover-missing` and `no-ui-extension`).
+- `test/fake-host.mjs`: minimal conformant host with `--drop` (pydantic-ai#6613 shape), `--reject-init`, `--no-csp`, `--vulnerable-relay` (GHSA-h9j8-vj8g-v3gg), `--v220` (advertises `viewState` and accepts `ui/set-view-state`), and `--list-only`.
 - `test/profile-server.mjs`: scenarios for profile, CSP-probe, and aggregator checks (`weather`, `first-only`, `leak`, `popup`, `noargs`, `singleton`, `bare-names`, `resolved-names`, `listed-names`, `namespaced`, `csp-origins`, `csp-wildcard`, `csp-paths`, `csp-self-asset`, `csp-unmatchable`).
 - `test/profiles/`: descriptor fixtures, including `sources: []`, missing `allow-popups`, `toolNameRewrite`, and `multi-knob-fault.json`.
-- Unit suites: `test/checks-unit.ts` (86 assertions), `test/cassette-unit.ts` (36 assertions), and `test/bisect-unit.ts` (27 assertions) for a total of **149 unit assertions**, alongside the Playwright E2E scenario suite in `test/run-scenarios.mjs`. All green in CI on Linux and Windows.
+- Unit suites: `test/checks-unit.ts` (105 assertions), `test/cassette-unit.ts` (36 assertions), and `test/bisect-unit.ts` (27 assertions) for a total of **168 unit assertions**, alongside the Playwright E2E scenario suite in `test/run-scenarios.mjs`. All green in CI on Linux and Windows.
 
 </details>
 
