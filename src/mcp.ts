@@ -149,6 +149,9 @@ export interface UiResourceFetch {
   csp?: unknown;
   permissions?: unknown;
   domain?: unknown;
+  availableDisplayModes?: unknown;
+  preferredDisplayMode?: unknown;
+  prefersBorder?: unknown;
   error?: string;
 }
 
@@ -196,7 +199,14 @@ export async function fetchUiResource(
     "_meta"
   ] as Record<string, unknown> | undefined;
   const uiMeta = (contentMeta?.ui ?? listingMeta?.ui) as
-    | { csp?: unknown; permissions?: unknown; domain?: unknown }
+    | {
+        csp?: unknown;
+        permissions?: unknown;
+        domain?: unknown;
+        availableDisplayModes?: unknown;
+        preferredDisplayMode?: unknown;
+        prefersBorder?: unknown;
+      }
     | undefined;
 
   return {
@@ -207,6 +217,9 @@ export async function fetchUiResource(
     csp: uiMeta?.csp,
     permissions: uiMeta?.permissions,
     domain: uiMeta?.domain,
+    availableDisplayModes: uiMeta?.availableDisplayModes,
+    preferredDisplayMode: uiMeta?.preferredDisplayMode,
+    prefersBorder: uiMeta?.prefersBorder,
     error: mimeOk
       ? undefined
       : `unexpected mimeType "${mimeType}" (spec requires "${RESOURCE_MIME_TYPE}")`,

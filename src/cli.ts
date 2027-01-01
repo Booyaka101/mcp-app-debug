@@ -35,6 +35,23 @@ function parseNonNegInt(value: string): number {
   return n;
 }
 
+function parseJsonObjectFlag(
+  fail: (msg: string) => never,
+  flag: string,
+  raw: string,
+): Record<string, unknown> {
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      fail(`error: ${flag} must be a JSON object, got ${JSON.stringify(parsed)}`);
+    }
+    return parsed as Record<string, unknown>;
+  } catch (e) {
+    if (e instanceof SyntaxError) fail(`error: ${flag} is not valid JSON: ${e.message}`);
+    throw e;
+  }
+}
+
 function collectHeader(value: string, previous: Record<string, string>): Record<string, string> {
   const idx = value.indexOf(":");
   if (idx <= 0) {
@@ -81,6 +98,8 @@ program
   )
   .option("--tool <name>", "tool to render (default: first tool declaring _meta.ui.resourceUri)")
   .option("--args <json>", "tool arguments as JSON object (default: inputSchema defaults)")
+  .option("--view-state <json>", "seed initial McpUiHostContext.viewState JSON object before ui/initialize (trusted mode)")
+  .option("--remount", "unmount and remount instance #1 carrying saved viewState to verify restoration end-to-end")
   .option(
     "--mode <mode>",
     "host capability mode: trusted | strict (also accepts '3p' as an alias of strict)",
@@ -142,6 +161,9 @@ Checks (evaluated after the observation window):
   7. protocol revision         negotiation succeeded cleanly; a 2026-07-28 server
                                implements server/discover (a MUST); reports whether
                                io.modelcontextprotocol/ui is advertised
+ 13. server declares ui ext    capabilities.extensions contains io.modelcontextprotocol/ui
+ 14. v2.2.0 metadata/viewState checks _meta.ui placement, display modes, permissions,
+                               visibility, entrypoints, deprecations, and viewState
 
 With --aggregator (and only then):
  11. aggregator-safe tool names  every app-initiated tools/call used the name the
@@ -160,7 +182,7 @@ Notes:
   names what the server actually offers.
 
   '3p' is accepted for compatibility but deploymentMode does not exist in the MCP
-  Apps SDK (verified against ext-apps 2.1.0); it maps to --mode strict, a host that
+  Apps SDK (verified against ext-apps 2.2.0); it maps to --mode strict, a host that
   advertises no optional capabilities — reproducing restrictive-host failures.
 
 Grading a HOST instead of a server: mcp-app-debug host  (see: mcp-app-debug host --help)
@@ -228,16 +250,13 @@ Examples:
     }
 
     if (options.args !== undefined) {
-      try {
-        const parsed = JSON.parse(options.args);
-        if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-          fail(`error: --args must be a JSON object, got ${JSON.stringify(parsed)}`);
-        }
-      } catch (e) {
-        if (e instanceof SyntaxError) fail(`error: --args is not valid JSON: ${e.message}`);
-        else throw e;
-      }
+      parseJsonObjectFlag(fail, "--args", options.args);
     }
+
+    const initialViewState =
+      options.viewState !== undefined
+        ? parseJsonObjectFlag(fail, "--view-state", options.viewState)
+        : undefined;
 
     if (options.profile !== undefined) {
       const p: string = options.profile;
@@ -290,6 +309,8 @@ Examples:
       aggregatorPrefix,
       tool: options.tool,
       args: options.args,
+      initialViewState,
+      remount: Boolean(options.remount),
       mode,
       modeNote,
       timeoutSec: options.timeout,
@@ -359,6 +380,7 @@ hostProgram
   )
   .option("--json", "CI mode: one final JSON report on stdout, no live chip output; ends early once every check resolves")
   .option("--probe-nav-escape", "opt-in GHSA-h9j8-vj8g-v3gg probe: navigate the inner probe iframe to /escaped after report and test whether the host keeps relaying tools/call")
+  .option("--probe-v220", "opt-in ext-apps v2.2.0 probe: advertise availableDisplayModes/preferredDisplayMode and verify ui/set-view-state acceptance")
   .addHelpText(
     "after",
     `
@@ -377,6 +399,8 @@ The 7 host checks (each PASS / FAIL / INCONCLUSIVE — never a guess):
   Optional (--probe-nav-escape):
   8. nav-escape-blocked          post-navigation tools/call relay is severed
                                  after the iframe navigates away (GHSA-h9j8-vj8g-v3gg)
+  Optional (--probe-v220):
+  9. v220-view-state-accepted    host accepted ui/set-view-state({ state: { probe: 1 } })
 
 Exit codes:
   0  no check failed (inconclusive checks do not fail the run)
@@ -397,6 +421,7 @@ Examples:
       windowSec: options.window,
       json: Boolean(options.json),
       probeNavEscape: Boolean(options.probeNavEscape),
+      probeV220: Boolean(options.probeV220),
     });
     process.exitCode = exitCode;
     // Same Windows stdout-flush dance as scan mode.

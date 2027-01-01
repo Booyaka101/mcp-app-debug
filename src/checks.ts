@@ -1,6 +1,6 @@
 /**
- * The 7 automated diagnostics, plus the profile-mode checks 8-12, evaluated
- * over the harness state collected during the observation window.
+ * Default diagnostics (1-7, 13, 14), plus the profile-mode checks 8-10 and
+ * standalone checks 11-12, evaluated over harness state.
  */
 import { checkAppDomain } from "./domain.js";
 import type { ProfileDescriptor } from "./profiles/index.js";
@@ -8,6 +8,27 @@ import type { CheckReport, CheckResult, CheckStatus, HarnessState } from "./type
 
 export const UI_INITIALIZE_DEADLINE_MS = 3000;
 export const UI_READY_DEADLINE_MS = 5000;
+
+const RESOURCE_ONLY_UI_KEYS = [
+  "csp",
+  "permissions",
+  "domain",
+  "prefersBorder",
+  "availableDisplayModes",
+  "preferredDisplayMode",
+] as const;
+const VALID_DISPLAY_MODES = new Set(["inline", "fullscreen", "pip"]);
+const VALID_PERMISSION_KEYS = new Set(["camera", "microphone", "geolocation", "clipboardWrite"]);
+const VALID_TOOL_VISIBILITY = new Set(["model", "app"]);
+const REVERSE_DOMAIN_ENTRYPOINT_RE = /^[a-zA-Z0-9-]+(\.[a-zA-Z0-9-]+)+\/[a-zA-Z0-9._-]+$/;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+
+function isValidEntrypointType(type: string): boolean {
+  return type === "global" || type === "thread" || REVERSE_DOMAIN_ENTRYPOINT_RE.test(type);
+}
 
 export function statusOf(check: CheckResult): CheckStatus {
   return check.status ?? (check.pass ? "pass" : "fail");
@@ -256,7 +277,182 @@ export function evaluateChecks(state: HarnessState, profile?: ProfileDescriptor)
     });
   }
 
+  // (14) @modelcontextprotocol/ext-apps v2.2.0 metadata placement, schema,
+  // deprecations, and ui/set-view-state / --remount round-trip reporting.
+  checks.push(evaluateUiMetadataV220Check(state));
+
   return checks;
+}
+
+/**
+ * Check 14 — validate v2.2.0 tool/resource _meta.ui placement and schema,
+ * report deprecated v2.x fields without failing, and summarize observed
+ * ui/set-view-state persistence and --remount restoration.
+ */
+export function evaluateUiMetadataV220Check(state: HarnessState): CheckResult {
+  const result = resultFor("ui-metadata-v220", "v2.2.0 metadata & viewState");
+  const errors: string[] = [];
+  const notes: string[] = [];
+
+  const toolMeta = isPlainObject(state.toolMeta) ? state.toolMeta : undefined;
+  const toolUi = toolMeta && isPlainObject(toolMeta.ui) ? toolMeta.ui : undefined;
+
+  if (toolUi) {
+    // (a) resource-only _meta.ui keys misplaced on the tool
+    const misplaced = RESOURCE_ONLY_UI_KEYS.filter(
+      (k) => Object.prototype.hasOwnProperty.call(toolUi, k) && toolUi[k] !== undefined,
+    );
+    if (misplaced.length > 0) {
+      errors.push(
+        `tool declares resource-only _meta.ui key(s) [${misplaced.join(", ")}] — move them to the ui:// resource _meta.ui`,
+      );
+    }
+
+    // (d) tool _meta.ui.visibility
+    if (toolUi.visibility !== undefined) {
+      if (!Array.isArray(toolUi.visibility)) {
+        errors.push(`tool _meta.ui.visibility must be an array of model|app`);
+      } else {
+        const badVis = toolUi.visibility.filter(
+          (v) => typeof v !== "string" || !VALID_TOOL_VISIBILITY.has(v),
+        );
+        if (badVis.length > 0) {
+          errors.push(
+            `tool _meta.ui.visibility contains invalid value(s) [${badVis.map((v) => JSON.stringify(v)).join(", ")}] (allowed: model, app)`,
+          );
+        }
+      }
+    }
+
+    // (e) tool _meta.ui.entrypoints
+    if (toolUi.entrypoints !== undefined) {
+      if (!Array.isArray(toolUi.entrypoints)) {
+        errors.push(`tool _meta.ui.entrypoints must be an array of { type } objects`);
+      } else {
+        for (let i = 0; i < toolUi.entrypoints.length; i++) {
+          const ep = toolUi.entrypoints[i];
+          if (!isPlainObject(ep) || typeof ep.type !== "string" || !isValidEntrypointType(ep.type)) {
+            errors.push(
+              `tool _meta.ui.entrypoints[${i}] must have type "global", "thread", or "<reverse-domain>/<name>" (got ${JSON.stringify(ep)})`,
+            );
+          }
+        }
+      }
+    }
+  }
+
+  // (b) resource display modes & prefersBorder
+  const rawModes = state.resourceAvailableDisplayModes;
+  let validModesList: string[] | undefined;
+  if (rawModes !== undefined) {
+    if (!Array.isArray(rawModes)) {
+      errors.push(
+        `resource _meta.ui.availableDisplayModes must be an array of inline|fullscreen|pip (got ${JSON.stringify(rawModes)})`,
+      );
+    } else {
+      const badModes = rawModes.filter(
+        (m) => typeof m !== "string" || !VALID_DISPLAY_MODES.has(m),
+      );
+      if (badModes.length > 0) {
+        errors.push(
+          `resource _meta.ui.availableDisplayModes contains invalid mode(s) [${badModes.map((m) => JSON.stringify(m)).join(", ")}] (allowed: inline, fullscreen, pip)`,
+        );
+      } else {
+        validModesList = rawModes as string[];
+      }
+    }
+  }
+
+  const rawPref = state.resourcePreferredDisplayMode;
+  if (rawPref !== undefined) {
+    if (typeof rawPref !== "string" || !VALID_DISPLAY_MODES.has(rawPref)) {
+      errors.push(
+        `resource _meta.ui.preferredDisplayMode ${JSON.stringify(rawPref)} must be one of inline|fullscreen|pip`,
+      );
+    } else if (validModesList && !validModesList.includes(rawPref)) {
+      errors.push(
+        `resource _meta.ui.preferredDisplayMode "${rawPref}" is not listed in availableDisplayModes [${validModesList.join(", ")}]`,
+      );
+    } else if (rawModes !== undefined && Array.isArray(rawModes) && !rawModes.includes(rawPref)) {
+      errors.push(
+        `resource _meta.ui.preferredDisplayMode "${rawPref}" is not listed in availableDisplayModes`,
+      );
+    }
+  }
+
+  if (state.resourcePrefersBorder !== undefined && typeof state.resourcePrefersBorder !== "boolean") {
+    errors.push(
+      `resource _meta.ui.prefersBorder must be a boolean (got ${JSON.stringify(state.resourcePrefersBorder)})`,
+    );
+  }
+
+  // (c) resource _meta.ui.permissions
+  if (state.resourcePermissions !== undefined) {
+    if (!isPlainObject(state.resourcePermissions)) {
+      errors.push(`resource _meta.ui.permissions must be a plain object`);
+    } else {
+      for (const [key, val] of Object.entries(state.resourcePermissions)) {
+        if (!VALID_PERMISSION_KEYS.has(key)) {
+          errors.push(
+            `resource _meta.ui.permissions key "${key}" is invalid (allowed: camera, microphone, geolocation, clipboardWrite)`,
+          );
+        } else if (!isPlainObject(val) || Object.keys(val).length > 0) {
+          errors.push(
+            `resource _meta.ui.permissions.${key} must be {} (got ${JSON.stringify(val)})`,
+          );
+        }
+      }
+    }
+  }
+
+  // Deprecation notices (non-failing)
+  if (state.deprecatedAppDisplayModes !== undefined) {
+    notes.push(
+      "deprecated: appCapabilities.availableDisplayModes sent in ui/initialize (move to resource _meta.ui.availableDisplayModes)",
+    );
+  }
+  if (toolMeta && Object.prototype.hasOwnProperty.call(toolMeta, "ui/resourceUri")) {
+    notes.push(
+      'deprecated: flat _meta["ui/resourceUri"] on tool (migrate to _meta.ui.resourceUri)',
+    );
+  }
+
+  // View state persistence & remount summary
+  const saves = state.viewStateSaves ?? 0;
+  const clears = state.viewStateClears ?? 0;
+  if (saves > 0 || clears > 0) {
+    const parts: string[] = [];
+    if (saves > 0) {
+      parts.push(
+        `${saves} save(s)${state.viewStateLastBytes !== undefined && state.viewStateLastBytes !== null && state.viewStateCurrentPresent !== false ? ` (${state.viewStateLastBytes} bytes)` : ""}`,
+      );
+    }
+    if (clears > 0) parts.push(`${clears} clear(s)`);
+    notes.push(`viewState: ${parts.join(", ")}`);
+  }
+
+  if (state.remount) {
+    if (state.remount.error) {
+      errors.push(`remount failed: ${state.remount.error}`);
+    } else if (state.remount.completed && state.remount.restoredMatches === false) {
+      errors.push("remount viewState mismatch: ui/initialize hostContext.viewState did not match last saved state");
+    } else if (state.remount.completed && state.remount.restoredMatches === true) {
+      notes.push(
+        state.remount.hasState
+          ? `remount restored viewState (${state.remount.restoredBytes ?? 0} bytes)`
+          : "remount restored cleared viewState (null)",
+      );
+    } else if (state.remount.completed) {
+      notes.push("remount completed");
+    } else if (state.remount.requested) {
+      notes.push("remount skipped (initial ui/ready did not complete)");
+    }
+  }
+
+  if (errors.length > 0) {
+    return result("fail", [...errors, ...notes].join("; "));
+  }
+  return result("pass", notes.length > 0 ? notes.join("; ") : "valid v2.2.0 metadata");
 }
 
 /**

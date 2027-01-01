@@ -378,6 +378,38 @@ export function evaluateHostChecks(obs: HostObservations, final: boolean): HostC
     }
   }
 
+  // 9. (opt-in --probe-v220) v220-view-state-accepted — checks whether the host
+  // accepts ui/set-view-state({ state: { probe: 1 } }).
+  if (obs.probeV220) {
+    const base = { id: "v220-view-state-accepted" as const, title: "v2.2.0 ui/set-view-state accepted" };
+    const b = latestBeaconWith(obs.beacons, "viewStateAttempted");
+    if (b?.viewStateAccepted === true) {
+      checks.push({
+        ...make(base, "pass"),
+        detail: "host accepted ui/set-view-state({ state: { probe: 1 } })",
+      });
+    } else if (b?.viewStateAttempted === true && b.viewStateAccepted === false) {
+      checks.push({
+        ...make(base, "fail"),
+        detail: b.viewStateError
+          ? `host rejected ui/set-view-state (${b.viewStateError})`
+          : "host did not answer ui/set-view-state within timeout",
+      });
+    } else if (!final) {
+      checks.push(pendingOrInconclusive(base, false, ""));
+    } else if (obs.probeCalledAt === undefined) {
+      checks.push(pendingOrInconclusive(base, true, NEVER_CALLED));
+    } else {
+      checks.push(
+        pendingOrInconclusive(
+          base,
+          true,
+          "ui/initialize did not complete — ui/set-view-state could not be probed",
+        ),
+      );
+    }
+  }
+
   return checks;
 }
 

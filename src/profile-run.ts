@@ -227,6 +227,11 @@ function buildEvidence(results: ProfileRunResult[]): Array<{
       e.method?.startsWith("aggregator refused") === true,
     "resource-csp-effective": (e) =>
       e.method === "resource-csp probe" || (e.marker === "csp-violation" && e.probe === true),
+    "ui-metadata-v220": (e) =>
+      e.method === "resources/read" ||
+      e.marker === "ui-initialize" ||
+      e.marker === "ui-set-view-state" ||
+      e.marker === "ui-view-state-remount",
   };
   const evidence: ReturnType<typeof buildEvidence> = [];
   for (const r of results) {

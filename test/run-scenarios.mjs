@@ -60,10 +60,32 @@ const EXPECTATIONS = {
   // ext-apps 2.1 WebMCP / view-tools capability + notifications/tools/list_changed.
   "view-tools": {
     mustFail: [],
-    mustPass: ["resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call", "protocol-revision"],
+    mustPass: ["resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call", "protocol-revision", "ui-metadata-v220"],
     detailContains: {
       "ui-initialize": "view tools capability declared",
       "ui-ready": "1 view notifications/tools/list_changed",
+    },
+  },
+  // ext-apps 2.2.0 metadata placement and validation (Check 14).
+  "v220-misplaced-csp": {
+    mustFail: ["ui-metadata-v220"],
+    mustPass: ["resource-uri", "csp", "ui-initialize", "ui-ready", "tool-call", "protocol-revision"],
+    detailContains: {
+      "ui-metadata-v220": "tool declares resource-only _meta.ui key(s) [csp]",
+    },
+  },
+  "v220-bad-meta": {
+    mustFail: ["ui-metadata-v220"],
+    mustPass: ["resource-uri", "csp", "ui-initialize", "ui-ready", "tool-call", "protocol-revision"],
+    detailContains: {
+      "ui-metadata-v220": 'clipboard-write',
+    },
+  },
+  "v220-deprecated": {
+    mustFail: [],
+    mustPass: ["resource-uri", "csp", "ui-initialize", "ui-ready", "tool-call", "protocol-revision", "ui-metadata-v220"],
+    detailContains: {
+      "ui-metadata-v220": "deprecated: appCapabilities.availableDisplayModes",
     },
   },
 };
@@ -561,6 +583,53 @@ await hostCase("host-nav-escape-vulnerable", {
   },
 });
 
+// Opt-in --probe-v220: host accepting ui/set-view-state passes 8/8; host
+// replying -32601 fails v220-view-state-accepted.
+await hostCase("host-v220-accepted", {
+  port: 3320,
+  windowSec: 60,
+  hostArgs: ["--probe-v220"],
+  clientArgs: ["test/fake-host.mjs", "http://localhost:3320/mcp", "--v220"],
+  expect: {
+    exit: 0,
+    verdicts: { ...ALL_PASS, "v220-view-state-accepted": "pass" },
+    counts: [8, 0, 0],
+    detailContains: { "v220-view-state-accepted": "accepted ui/set-view-state" },
+  },
+});
+
+await hostCase("host-v220-rejected", {
+  port: 3321,
+  windowSec: 60,
+  hostArgs: ["--probe-v220"],
+  clientArgs: ["test/fake-host.mjs", "http://localhost:3321/mcp"],
+  expect: {
+    exit: 1,
+    verdicts: { ...ALL_PASS, "v220-view-state-accepted": "fail" },
+    counts: [7, 1, 0],
+    detailContains: { "v220-view-state-accepted": "-32601" },
+  },
+});
+
+{
+  const { clientRes } = await hostCase("host-v220-dogfood", {
+    port: 3322,
+    windowSec: 60,
+    hostArgs: ["--probe-v220"],
+    clientArgs: ["dist/cli.js", "http://localhost:3322/mcp", "--json"],
+    expect: {
+      exit: 0,
+      verdicts: { ...ALL_PASS, "v220-view-state-accepted": "pass" },
+      counts: [8, 0, 0],
+    },
+  });
+  assertReport("host-v220-dogfood [scan side]", clientRes?.code ?? -1, clientRes?.stdout ?? "", {
+    mustFail: [],
+    mustPass: ["resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call", "protocol-revision", "ui-metadata-v220"],
+    detailContains: { "ui-metadata-v220": "viewState: 1 save(s)" },
+  });
+}
+
 /**
  * --profile scenarios (checks 8-10, verdict, matrix). Fixtures live in
  * test/profile-server.mjs; descriptor fixtures in test/profiles/.
@@ -710,7 +779,7 @@ await profileCase("profile-popups-broken", {
   },
 });
 
-// --profile all: 12-row × 5-column matrix snapshot + verdict
+// --profile all: 13-row × 5-column matrix snapshot + verdict
 // grok fails check 8 by descriptor (redeliversToolResult:false), so a healthy
 // app under --profile all is APP-OK-HOST-SUSPECT, not APP-OK.
 await profileCase("profile-all-matrix-snapshot", {
@@ -720,12 +789,13 @@ await profileCase("profile-all-matrix-snapshot", {
     matrixSnapshot: {
       checks: [
         "resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call",
-        "protocol-revision", "ui-extension-declared", "tool-result-redelivery",
+        "protocol-revision", "ui-extension-declared", "ui-metadata-v220", "tool-result-redelivery",
         "multi-instance-isolation", "external-navigation",
         "resource-csp-effective",
       ],
       profiles: ["spec", "claude-desktop", "claude-web", "chatgpt", "grok"],
       cells: [
+        ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
@@ -930,12 +1000,12 @@ await profileCase("profile-csp-unmatchable-spec", {
   }
   if (out) {
     if (out.verdict !== "APP-OK") problems.push(`expected APP-OK, got ${out.verdict}`);
-    if (out.matrix.checks.length !== 12) problems.push(`expected 12 rows, got ${out.matrix.checks.length}`);
+    if (out.matrix.checks.length !== 13) problems.push(`expected 13 rows, got ${out.matrix.checks.length}`);
     const row = out.matrix.checks.indexOf("tool-result-redelivery");
     if (out.matrix.cells[row][0] !== "PASS") problems.push(`expected check 8 PASS over stdio, got ${out.matrix.cells[row][0]}`);
   }
   if (code !== 0) problems.push(`expected exit 0, got ${code}`);
-  problems.length ? fail("profile-stdio", problems) : console.log("ok   profile-stdio (APP-OK, 12 rows)");
+  problems.length ? fail("profile-stdio", problems) : console.log("ok   profile-stdio (APP-OK, 13 rows)");
 }
 
 // --profile with artifacts: one file per profile, suffixed with its name.
@@ -1083,7 +1153,7 @@ await profileCase("profile-aggregator-descriptor", {
   },
 });
 
-// --profile all --aggregator: thirteen rows, and the aggregator row in matrix.checks.
+// --profile all --aggregator: fourteen rows, and the aggregator row in matrix.checks.
 await profileCase("profile-all-aggregator-matrix", {
   scenario: "resolved-names", port: 3428, profile: "all", extraArgs: ["--aggregator"],
   expect: {
@@ -1091,12 +1161,13 @@ await profileCase("profile-all-aggregator-matrix", {
     matrixSnapshot: {
       checks: [
         "resource-uri", "csp", "ui-domain", "ui-initialize", "ui-ready", "tool-call",
-        "protocol-revision", "ui-extension-declared", "tool-result-redelivery",
+        "protocol-revision", "ui-extension-declared", "ui-metadata-v220", "tool-result-redelivery",
         "multi-instance-isolation",
         "external-navigation", "aggregator-safe-tool-names", "resource-csp-effective",
       ],
       profiles: ["spec", "claude-desktop", "claude-web", "chatgpt", "grok"],
       cells: [
+        ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
         ["PASS", "PASS", "PASS", "PASS", "PASS"],
@@ -1168,7 +1239,7 @@ await profileCase("profile-all-aggregator-matrix", {
   }
 }
 
-// CLI flag guard checks for --replay and --bisect
+// CLI flag guard checks for --replay, --bisect, and --view-state
 {
   const { code, stderr } = await runCli(["http://localhost:9/mcp", "--replay", "foo.json"]);
   code === 2 && /--replay cannot be combined/.test(stderr)
@@ -1181,6 +1252,84 @@ await profileCase("profile-all-aggregator-matrix", {
     ? console.log("ok   cli-bisect-requires-profile (exit 2)")
     : fail("cli-bisect-requires-profile", [`expected exit 2 with error, got code=${code}, stderr=${stderr.slice(-200)}`]);
 }
+{
+  const { code, stderr } = await runCli(["http://localhost:9/mcp", "--view-state", "not-json"]);
+  code === 2 && /--view-state is not valid JSON/.test(stderr)
+    ? console.log("ok   cli-view-state-invalid-json (exit 2)")
+    : fail("cli-view-state-invalid-json", [`expected exit 2 with error, got code=${code}, stderr=${stderr.slice(-200)}`]);
+}
+{
+  const { code, stderr } = await runCli(["http://localhost:9/mcp", "--view-state", "[1,2]"]);
+  code === 2 && /--view-state must be a JSON object/.test(stderr)
+    ? console.log("ok   cli-view-state-non-object (exit 2)")
+    : fail("cli-view-state-non-object", [`expected exit 2 with error, got code=${code}, stderr=${stderr.slice(-200)}`]);
+}
+
+/**
+ * ext-apps v2.2.0 runtime E2E: viewState persistence + --remount + display
+ * mode negotiation + null clearing + strict mode rejection + cassette frames.
+ */
+{
+  const dir = await mkdtemp(path.join(tmpdir(), "mcp-app-debug-v220-e2e-"));
+  const cassettePath = path.join(dir, "v220.jsonl");
+  const server = spawnFixture(["test/broken-server.mjs", "v220-stateful", "3442"]);
+  try {
+    await waitForServer("http://localhost:3442/mcp");
+    const run = await runCli([
+      "http://localhost:3442/mcp", "--json", "--timeout", "12",
+      "--view-state", '{"seed":true}', "--remount", "--record", cassettePath,
+    ]);
+    assertReport("v220-stateful-remount", run.code, run.stdout, {
+      mustFail: [],
+      mustPass: [...ALL_SEVEN, "ui-metadata-v220"],
+      detailContains: {
+        "ui-metadata-v220": "remount restored viewState (25 bytes)",
+      },
+    });
+    const raw = await readFile(cassettePath, "utf-8");
+    const entries = raw.trim().split("\n").map((l) => JSON.parse(l));
+    const hasSetViewState = entries.some(
+      (e) => e.channel === "postMessage" && e.message?.method === "ui/set-view-state",
+    );
+    const hasDisplayReq = entries.some(
+      (e) => e.channel === "postMessage" && e.message?.method === "ui/request-display-mode",
+    );
+    if (!hasSetViewState || !hasDisplayReq) {
+      fail("v220-cassette-frames", [
+        `expected ui/set-view-state (${hasSetViewState}) and ui/request-display-mode (${hasDisplayReq}) frames in cassette`,
+      ]);
+    } else {
+      console.log("ok   v220-cassette-frames (recorded ui/set-view-state + ui/request-display-mode)");
+    }
+
+    const strictRun = await runCli([
+      "http://localhost:3442/mcp", "--json", "--timeout", "10", "--mode", "strict",
+    ]);
+    assertReport("v220-strict-rejects-view-state", strictRun.code, strictRun.stdout, {
+      mustFail: ["tool-call"],
+      mustPass: ["resource-uri", "csp", "ui-initialize", "ui-ready", "ui-metadata-v220"],
+    });
+  } finally {
+    server.kill();
+    await rm(dir, { recursive: true, force: true }).catch(() => {});
+  }
+}
+
+await extraCase(
+  "v220-state-clear-remount",
+  ["http://localhost:3443/mcp", "--json", "--timeout", "12", "--view-state", '{"tab":"old"}', "--remount"],
+  {
+    mustFail: [],
+    mustPass: [...ALL_SEVEN, "ui-metadata-v220"],
+    detailContains: {
+      "ui-metadata-v220": "remount restored cleared viewState (null)",
+    },
+    spawnServer: () => ({
+      port: 3443,
+      proc: spawnFixture(["test/broken-server.mjs", "v220-state-clear", "3443"]),
+    }),
+  },
+);
 
 /**
  * End-to-end host-knob bisection (ddmin) reusing a single Chromium context.
