@@ -450,6 +450,8 @@ const CSS = `
   }
   .checks-summary .sum-pass { color: var(--forest-ink); }
   .checks-summary .sum-fail { color: var(--crimson-ink); }
+  .checks-summary .sum-info { color: var(--steel-ink); }
+  .checks-summary .sum-skip { color: var(--pause-ink); }
   .chip {
     display: inline-flex;
     align-items: center;
@@ -552,6 +554,7 @@ const CSS = `
     display: flex;
   }
   #frameholder iframe { border: none; width: 100%; flex: 1; background: #ffffff; }
+  #frameholder.has-error { background: var(--surface); }
   #appmsg {
     width: 100%;
     padding: 16px;
@@ -871,14 +874,23 @@ function applyLogFilter(): void {
   updateLogCount();
 }
 
-function updateChecksSummary(total: number, passed = 0, failed = 0, pending = total): void {
+function updateChecksSummary(
+  total: number,
+  passed = 0,
+  failed = 0,
+  info = 0,
+  skipped = 0,
+  pending = total,
+): void {
   const summary = document.getElementById("checks-summary");
   if (!summary) return;
   summary.replaceChildren();
   summary.appendChild(el("span", {}, `${total} CHECKS`));
   if (passed > 0) summary.appendChild(el("span", { class: "sum-pass" }, `${passed} pass`));
   if (failed > 0) summary.appendChild(el("span", { class: "sum-fail" }, `${failed} fail`));
-  if (pending > 0 && (passed > 0 || failed > 0)) {
+  if (info > 0) summary.appendChild(el("span", { class: "sum-info" }, `${info} info`));
+  if (skipped > 0) summary.appendChild(el("span", { class: "sum-skip" }, `${skipped} skip`));
+  if (pending > 0 && pending < total) {
     summary.appendChild(el("span", {}, `${pending} pending`));
   }
 }
@@ -927,7 +939,15 @@ function buildPanel(config: HarnessConfig): void {
   }
   const shortcutsBtn = el(
     "button",
-    { id: "shortcuts-toggle", class: "icon-btn", type: "button", "aria-label": "Keyboard shortcuts", title: "Keyboard shortcuts (?)" },
+    {
+      id: "shortcuts-toggle",
+      class: "icon-btn",
+      type: "button",
+      "aria-label": "Keyboard shortcuts",
+      "aria-expanded": "false",
+      "aria-controls": "shortcuts-popover",
+      title: "Keyboard shortcuts (?)",
+    },
     "?",
   );
   right.appendChild(shortcutsBtn);
@@ -990,11 +1010,11 @@ function buildPanel(config: HarnessConfig): void {
   logToolbar.appendChild(filterInput);
 
   const seg = el("div", { class: "seg-bar", role: "group", "aria-label": "Filter direction" });
-  for (const [val, label] of [
-    ["all", "All"],
-    ["host-app", "→"],
-    ["app-host", "←"],
-    ["error", "Err"],
+  for (const [val, label, title] of [
+    ["all", "All", "Show all messages"],
+    ["host-app", "→", "Host to app"],
+    ["app-host", "←", "App to host"],
+    ["error", "Err", "Errors only"],
   ]) {
     const opt = el(
       "button",
@@ -1003,6 +1023,8 @@ function buildPanel(config: HarnessConfig): void {
         class: val === "all" ? "seg-opt active" : "seg-opt",
         "data-dir": val,
         "aria-pressed": val === "all" ? "true" : "false",
+        "aria-label": title,
+        title,
       },
       label,
     );
@@ -1043,16 +1065,29 @@ function buildPanel(config: HarnessConfig): void {
   }
   document.body.appendChild(popover);
 
-  shortcutsBtn.addEventListener("click", () => popover.classList.toggle("hidden"));
+  const setShortcutsOpen = (open: boolean): void => {
+    popover.classList.toggle("hidden", !open);
+    shortcutsBtn.setAttribute("aria-expanded", String(open));
+  };
+  shortcutsBtn.addEventListener("click", () => setShortcutsOpen(popover.classList.contains("hidden")));
+  document.addEventListener("click", (e) => {
+    if (popover.classList.contains("hidden")) return;
+    const t = e.target as Node | null;
+    if (t && !popover.contains(t) && !shortcutsBtn.contains(t)) setShortcutsOpen(false);
+  });
   window.addEventListener("storage", (e) => {
     if (e.key === THEME_STORAGE_KEY) applyStoredTheme(e.newValue);
   });
   window.addEventListener("keydown", (e) => {
     const target = e.target as HTMLElement | null;
-    const typing = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+    const typing =
+      target?.tagName === "INPUT" ||
+      target?.tagName === "TEXTAREA" ||
+      target?.tagName === "SELECT" ||
+      target?.isContentEditable;
     if (e.key === "Escape") {
       if (!popover.classList.contains("hidden")) {
-        popover.classList.add("hidden");
+        setShortcutsOpen(false);
         return;
       }
       if (activeQuery || document.activeElement === filterInput) {
@@ -1070,7 +1105,7 @@ function buildPanel(config: HarnessConfig): void {
       filterInput.select();
     } else if (e.key === "?") {
       e.preventDefault();
-      popover.classList.toggle("hidden");
+      setShortcutsOpen(popover.classList.contains("hidden"));
     }
   });
 }
@@ -1135,10 +1170,10 @@ window.__setChecks = (checks) => {
   const allChips = Array.from(document.querySelectorAll("#checks .chip"));
   const passed = allChips.filter((el) => el.classList.contains("pass")).length;
   const failed = allChips.filter((el) => el.classList.contains("fail")).length;
-  const resolved = allChips.filter((el) =>
-    el.classList.contains("pass") || el.classList.contains("fail") || el.classList.contains("info") || el.classList.contains("skip"),
-  ).length;
-  updateChecksSummary(allChips.length, passed, failed, Math.max(0, allChips.length - resolved));
+  const info = allChips.filter((el) => el.classList.contains("info")).length;
+  const skipped = allChips.filter((el) => el.classList.contains("skip")).length;
+  const resolved = passed + failed + info + skipped;
+  updateChecksSummary(allChips.length, passed, failed, info, skipped, Math.max(0, allChips.length - resolved));
 };
 
 /* ------------------------------------------------------- logging transport */
@@ -1493,6 +1528,7 @@ async function main(): Promise<void> {
 
   if (!config.resource.html) {
     const holder = document.getElementById("frameholder")!;
+    holder.classList.add("has-error");
     holder.appendChild(
       el("div", { id: "appmsg" },
         `UI resource could not be loaded: nothing to render.\n${config.resource.error ?? ""}` +
