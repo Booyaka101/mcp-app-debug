@@ -1,31 +1,303 @@
 <!doctype html>
 <!--
-  mcp-app-debug host probe — the MCP App the fixture server serves.
+  mcp-app-debug host probe - the MCP App the fixture server serves.
 
   Hand-rolled App Bridge protocol (no SDK) so the whole app ships as one small
-  inlined HTML file. Flow: direct "mounted" beacon → ui/initialize →
-  ui/notifications/initialized → wait for ui/notifications/tool-result →
+  inlined HTML file. Flow: direct "mounted" beacon -> ui/initialize ->
+  ui/notifications/initialized -> wait for ui/notifications/tool-result ->
   report everything via the app-only `report` tool AND a direct "final"
-  beacon (two channels, so a broken app→server relay is itself observable).
+  beacon (two channels, so a broken app->server relay is itself observable).
 
   __PROBE_CONFIG__ is replaced at serve time with { beaconUrl, version }.
 -->
-<html>
+<html lang="en">
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="color-scheme" content="light dark" />
     <title>mcp-app-debug host probe</title>
     <style>
-      body { font: 14px/1.5 system-ui, sans-serif; margin: 16px; color: #1f2328; }
-      h3 { margin: 0 0 4px; }
-      #status { color: #57606a; }
-      ul { margin: 8px 0 0; padding-left: 20px; }
-      li b { font-weight: 600; }
+      :root {
+        color-scheme: light dark;
+        --bg: #f8f8f9;
+        --surface: #ffffff;
+        --surface-2: #ffffff;
+        --surface-subtle: #f1f1f3;
+        --border: rgba(15, 15, 20, 0.08);
+        --border-strong: rgba(15, 15, 20, 0.16);
+        --ink: #111113;
+        --ink-2: #52525b;
+        --ink-3: #71717a;
+        --accent: #d94e2a;
+        --forest: #15803d;
+        --forest-soft: rgba(21, 128, 61, 0.10);
+        --forest-ink: #14532d;
+        --ochre: #b45309;
+        --ochre-soft: rgba(180, 83, 9, 0.11);
+        --ochre-ink: #78350f;
+        --crimson: #dc2626;
+        --crimson-soft: rgba(220, 38, 38, 0.10);
+        --crimson-ink: #991b1b;
+        --steel: #0369a1;
+        --steel-soft: rgba(3, 105, 161, 0.10);
+        --steel-ink: #0c4a6e;
+        --shadow-sm: 0 1px 2px rgba(15, 15, 20, 0.05);
+        --radius-sm: 6px;
+        --radius: 10px;
+        --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+        --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+        accent-color: var(--accent);
+      }
+
+      @media (prefers-color-scheme: dark) {
+        :root:not([data-theme="light"]) {
+          --bg: #0c0c0d;
+          --surface: #131315;
+          --surface-2: #1a1a1d;
+          --surface-subtle: #1f1f23;
+          --border: rgba(255, 255, 255, 0.08);
+          --border-strong: rgba(255, 255, 255, 0.15);
+          --ink: #f4f4f6;
+          --ink-2: #a1a1aa;
+          --ink-3: #7c7c86;
+          --accent: #f06a43;
+          --forest: #34d399;
+          --forest-soft: rgba(52, 211, 153, 0.13);
+          --forest-ink: #a7f3d0;
+          --ochre: #fbbf24;
+          --ochre-soft: rgba(251, 191, 36, 0.14);
+          --ochre-ink: #fde68a;
+          --crimson: #f87171;
+          --crimson-soft: rgba(248, 113, 113, 0.14);
+          --crimson-ink: #fecaca;
+          --steel: #60a5fa;
+          --steel-soft: rgba(96, 165, 250, 0.14);
+          --steel-ink: #bfdbfe;
+          --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+        }
+      }
+
+      html[data-theme="dark"] {
+        color-scheme: dark;
+        --bg: #0c0c0d;
+        --surface: #131315;
+        --surface-2: #1a1a1d;
+        --surface-subtle: #1f1f23;
+        --border: rgba(255, 255, 255, 0.08);
+        --border-strong: rgba(255, 255, 255, 0.15);
+        --ink: #f4f4f6;
+        --ink-2: #a1a1aa;
+        --ink-3: #7c7c86;
+        --accent: #f06a43;
+        --forest: #34d399;
+        --forest-soft: rgba(52, 211, 153, 0.13);
+        --forest-ink: #a7f3d0;
+        --ochre: #fbbf24;
+        --ochre-soft: rgba(251, 191, 36, 0.14);
+        --ochre-ink: #fde68a;
+        --crimson: #f87171;
+        --crimson-soft: rgba(248, 113, 113, 0.14);
+        --crimson-ink: #fecaca;
+        --steel: #60a5fa;
+        --steel-soft: rgba(96, 165, 250, 0.14);
+        --steel-ink: #bfdbfe;
+        --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+      }
+
+      html[data-theme="light"] {
+        color-scheme: light;
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      body {
+        margin: 0;
+        padding: 14px;
+        background: var(--bg);
+        color: var(--ink);
+        font: 13.5px/1.45 var(--font-ui);
+        -webkit-font-smoothing: antialiased;
+      }
+
+      .probe-card {
+        background: var(--surface-2);
+        border: 1px solid var(--border);
+        border-radius: var(--radius);
+        box-shadow: var(--shadow-sm);
+        overflow: hidden;
+      }
+
+      .probe-head {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 10px 14px;
+        background: var(--surface);
+        border-bottom: 1px solid var(--border);
+      }
+
+      .brand-mark {
+        display: block;
+        width: 16px;
+        height: 16px;
+        color: var(--ink);
+        flex-shrink: 0;
+      }
+
+      h3 {
+        margin: 0;
+        font-size: 13.5px;
+        font-weight: 650;
+        letter-spacing: -0.02em;
+        color: var(--ink);
+      }
+
+      .brand-sep {
+        color: var(--border-strong);
+        font-family: var(--font-mono);
+        font-size: 11px;
+      }
+
+      .brand-sub {
+        font-family: var(--font-mono);
+        font-size: 10.5px;
+        font-weight: 600;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+      }
+
+      .probe-status-bar {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        padding: 9px 14px;
+        border-bottom: 1px solid var(--border);
+        background: var(--surface-subtle);
+      }
+
+      .status-dot {
+        width: 6px;
+        height: 6px;
+        border-radius: 50%;
+        background: var(--steel);
+        flex-shrink: 0;
+      }
+
+      .probe-status-bar[data-tone="ok"] {
+        background: var(--forest-soft);
+      }
+      .probe-status-bar[data-tone="ok"] .status-dot {
+        background: var(--forest);
+      }
+      .probe-status-bar[data-tone="ok"] #status {
+        color: var(--forest-ink);
+      }
+
+      .probe-status-bar[data-tone="err"] {
+        background: var(--crimson-soft);
+      }
+      .probe-status-bar[data-tone="err"] .status-dot {
+        background: var(--crimson);
+      }
+      .probe-status-bar[data-tone="err"] #status {
+        color: var(--crimson-ink);
+      }
+
+      .probe-status-bar[data-tone="warn"] {
+        background: var(--ochre-soft);
+      }
+      .probe-status-bar[data-tone="warn"] .status-dot {
+        background: var(--ochre);
+      }
+      .probe-status-bar[data-tone="warn"] #status {
+        color: var(--ochre-ink);
+      }
+
+      #status {
+        margin: 0;
+        font-size: 12.5px;
+        font-weight: 500;
+        color: var(--ink-2);
+      }
+
+      .sec-label {
+        margin: 0;
+        padding: 8px 14px 4px;
+        font-family: var(--font-mono);
+        font-size: 10px;
+        font-weight: 700;
+        letter-spacing: 0.09em;
+        text-transform: uppercase;
+        color: var(--ink-3);
+      }
+
+      #facts {
+        list-style: none;
+        margin: 0;
+        padding: 0;
+      }
+
+      #facts li {
+        padding: 8px 14px;
+        border-top: 1px solid var(--border);
+        border-left: 3px solid var(--border-strong);
+        font-family: var(--font-mono);
+        font-variant-numeric: tabular-nums;
+        font-size: 12px;
+        color: var(--ink);
+        overflow-wrap: anywhere;
+      }
+
+      #facts li b {
+        font-weight: 600;
+        color: var(--ink-2);
+      }
+
+      #facts li[data-tone="ok"] {
+        border-left-color: var(--forest);
+      }
+      #facts li[data-tone="err"] {
+        border-left-color: var(--crimson);
+        background: var(--crimson-soft);
+        color: var(--crimson-ink);
+      }
+      #facts li[data-tone="err"] b {
+        color: var(--crimson-ink);
+      }
+      #facts li[data-tone="warn"] {
+        border-left-color: var(--ochre);
+        background: var(--ochre-soft);
+        color: var(--ochre-ink);
+      }
+      #facts li[data-tone="warn"] b {
+        color: var(--ochre-ink);
+      }
     </style>
   </head>
   <body>
-    <h3>mcp-app-debug host probe</h3>
-    <p id="status">initializing…</p>
-    <ul id="facts"></ul>
+    <div class="probe-card">
+      <div class="probe-head">
+        <svg class="brand-mark" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true">
+          <rect x="0.75" y="0.75" width="14.5" height="14.5" rx="2" stroke="currentColor" stroke-width="1.25"/>
+          <rect x="3" y="3" width="5.5" height="5.5" rx="0.75" fill="var(--accent)"/>
+          <line x1="10.25" y1="3.5" x2="13" y2="3.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+          <line x1="10.25" y1="6.5" x2="13" y2="6.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+          <line x1="3" y1="11.5" x2="13" y2="11.5" stroke="currentColor" stroke-width="1.25" stroke-linecap="square"/>
+        </svg>
+        <h3>mcp-app-debug</h3>
+        <span class="brand-sep" aria-hidden="true">/</span>
+        <span class="brand-sub">HOST PROBE</span>
+      </div>
+      <div class="probe-status-bar" id="status-bar" data-tone="info">
+        <span class="status-dot" aria-hidden="true"></span>
+        <p id="status">initializing…</p>
+      </div>
+      <p class="sec-label">01 / Observations</p>
+      <ul id="facts"></ul>
+    </div>
     <script>
       (() => {
         const CFG = __PROBE_CONFIG__;
@@ -61,15 +333,20 @@
           state.cspViolations.push({ violatedDirective: e.violatedDirective, blockedURI: e.blockedURI });
         });
 
-        const fact = (label, value) => {
+        const fact = (label, value, tone) => {
           const li = document.createElement("li");
+          if (tone) li.dataset.tone = tone;
           const b = document.createElement("b");
           b.textContent = label + ": ";
           li.appendChild(b);
           li.appendChild(document.createTextNode(value));
           document.getElementById("facts").appendChild(li);
         };
-        const status = (text) => { document.getElementById("status").textContent = text; };
+        const status = (text, tone) => {
+          document.getElementById("status").textContent = text;
+          const bar = document.getElementById("status-bar");
+          if (bar && tone) bar.dataset.tone = tone;
+        };
 
         const post = (m) => window.parent.postMessage(m, "*");
         let nextId = 1;
@@ -82,7 +359,7 @@
           });
         const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-        // The "mounted" beacon carries mount/origin facts ONLY — handshake and
+        // The "mounted" beacon carries mount/origin facts ONLY; handshake and
         // tool-result fields ride exclusively on the "final" one, so the
         // fixture never judges a half-finished run.
         const beacon = (phase) => {
@@ -135,7 +412,11 @@
 
         (async () => {
           fact("sandbox origin", state.origin);
-          fact("window.top reachable", state.topAccessible ? "YES — no isolation" : "no (isolated)");
+          fact(
+            "window.top reachable",
+            state.topAccessible ? "YES: no isolation" : "no (isolated)",
+            state.topAccessible ? "err" : "ok",
+          );
           beacon("mounted");
           const egressDone = (async () => {
             if (!CFG.egressUrl) return;
@@ -174,9 +455,10 @@
               fact(
                 "ui/initialize",
                 "REJECTED, " + (resp.error.code ?? "error") + ": " + (resp.error.message ?? "no message"),
+                "err",
               );
             } else {
-              fact("ui/initialize", "answered in " + state.uiInitializeLatencyMs + " ms");
+              fact("ui/initialize", "answered in " + state.uiInitializeLatencyMs + " ms", "ok");
             }
             state.hostInfo = (resp.result && resp.result.hostInfo) || null;
             post({ jsonrpc: "2.0", method: "ui/notifications/initialized", params: {} });
@@ -188,23 +470,24 @@
               ]);
               if (vsResp && vsResp.timeout) {
                 state.viewStateAccepted = false;
-                fact("ui/set-view-state", "timed out waiting for response");
+                fact("ui/set-view-state", "timed out waiting for response", "warn");
               } else if (vsResp && vsResp.error) {
                 state.viewStateAccepted = false;
                 state.viewStateError = { code: vsResp.error.code, message: vsResp.error.message };
                 fact(
                   "ui/set-view-state",
                   "REJECTED, " + (vsResp.error.code ?? "error") + ": " + (vsResp.error.message ?? "no message"),
+                  "err",
                 );
               } else {
                 state.viewStateAccepted = true;
-                fact("ui/set-view-state", "accepted");
+                fact("ui/set-view-state", "accepted", "ok");
               }
             }
-            status("initialized — waiting for the tool-result…");
+            status("initialized, waiting for the tool-result…", "info");
             await Promise.race([toolResultWait, sleep(8000)]); // = APP_TOOL_RESULT_WAIT_MS
           } else {
-            fact("ui/initialize", "NOT answered within 6 s");
+            fact("ui/initialize", "NOT answered within 6 s", "err");
           }
           fact(
             "tool-result",
@@ -213,12 +496,13 @@
                 ? "received, _meta.ui.probeToken intact"
                 : "received, but _meta.ui.probeToken is MISSING"
               : "never arrived",
+            state.sawToolResult ? (state.probeToken ? "ok" : "warn") : "err",
           );
           await egressDone;
           await sleep(150); // let late securitypolicyviolation events land
-          status("reporting to the fixture server…");
+          status("reporting to the fixture server…", "info");
           beacon("final");
-          // request() resolves on responses only — if the host never relays
+          // request() resolves on responses only. If the host never relays
           // this tools/call, the status simply stays "reporting…".
           const resp = await request("tools/call", {
             name: "report",
@@ -226,11 +510,12 @@
           });
           status(
             resp.error
-              ? "report tools/call was rejected by the host — see the mcp-app-debug host terminal."
-              : "report delivered — check the mcp-app-debug host terminal for the verdict.",
+              ? "report tools/call was rejected by the host. See the mcp-app-debug host terminal."
+              : "report delivered. Check the mcp-app-debug host terminal for the verdict.",
+            resp.error ? "err" : "ok",
           );
           if (CFG.navEscapeUrl && CFG.escapedBeaconUrl) {
-            status("probing post-navigation relay (GHSA-h9j8-vj8g-v3gg)…");
+            status("probing post-navigation relay (GHSA-h9j8-vj8g-v3gg)…", "warn");
             setTimeout(() => {
               fetch(CFG.escapedBeaconUrl, {
                 method: "POST",

@@ -55,69 +55,690 @@ const now = () => Date.now() - epoch;
 /* ---------------------------------------------------------------- panel UI */
 
 const CSS = `
-  :root { color-scheme: dark; }
+  :root {
+    color-scheme: light dark;
+
+    /* Surfaces & Ink - Pure Paper Light (v3) */
+    --bg: #f8f8f9;
+    --surface: #ffffff;
+    --surface-2: #ffffff;
+    --surface-subtle: #f1f1f3;
+    --surface-hover: #e8e8ec;
+    --border: rgba(15, 15, 20, 0.08);
+    --border-strong: rgba(15, 15, 20, 0.16);
+    --ink: #111113;
+    --ink-2: #52525b;
+    --ink-3: #71717a;
+
+    /* Brand Accent - Signal Terracotta */
+    --accent: #d94e2a;
+    --accent-hover: #c2411f;
+    --accent-soft: rgba(217, 78, 42, 0.10);
+    --accent-ink: #9f3216;
+    --on-accent: #ffffff;
+
+    /* Translucent Semantic Tokens (Light) */
+    --forest: #15803d;
+    --forest-soft: rgba(21, 128, 61, 0.10);
+    --forest-ink: #14532d;
+
+    --ochre: #b45309;
+    --ochre-soft: rgba(180, 83, 9, 0.11);
+    --ochre-ink: #78350f;
+
+    --crimson: #dc2626;
+    --crimson-soft: rgba(220, 38, 38, 0.10);
+    --crimson-ink: #991b1b;
+
+    --steel: #0369a1;
+    --steel-soft: rgba(3, 105, 161, 0.10);
+    --steel-ink: #0c4a6e;
+
+    --pause: #52525b;
+    --pause-soft: #f1f1f3;
+    --pause-ink: #27272a;
+
+    /* Elevation & Geometry */
+    --dot-grid: rgba(15, 15, 20, 0.06);
+    --shadow-sm: 0 1px 2px rgba(15, 15, 20, 0.05);
+    --shadow-md: 0 10px 28px rgba(15, 15, 20, 0.10);
+    --radius-sm: 6px;
+    --radius: 10px;
+    --topbar-h: 46px;
+    --font-ui: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+    accent-color: var(--accent);
+  }
+
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) {
+      --bg: #0c0c0d;
+      --surface: #131315;
+      --surface-2: #1a1a1d;
+      --surface-subtle: #1f1f23;
+      --surface-hover: #27272c;
+      --border: rgba(255, 255, 255, 0.08);
+      --border-strong: rgba(255, 255, 255, 0.15);
+      --ink: #f4f4f6;
+      --ink-2: #a1a1aa;
+      --ink-3: #7c7c86;
+
+      --accent: #f06a43;
+      --accent-hover: #f5805d;
+      --accent-soft: rgba(240, 106, 67, 0.14);
+      --accent-ink: #ffb39b;
+      --on-accent: #0c0c0d;
+
+      --forest: #34d399;
+      --forest-soft: rgba(52, 211, 153, 0.13);
+      --forest-ink: #a7f3d0;
+
+      --ochre: #fbbf24;
+      --ochre-soft: rgba(251, 191, 36, 0.14);
+      --ochre-ink: #fde68a;
+
+      --crimson: #f87171;
+      --crimson-soft: rgba(248, 113, 113, 0.14);
+      --crimson-ink: #fecaca;
+
+      --steel: #60a5fa;
+      --steel-soft: rgba(96, 165, 250, 0.14);
+      --steel-ink: #bfdbfe;
+
+      --pause: #a1a1aa;
+      --pause-soft: #1f1f23;
+      --pause-ink: #d4d4d8;
+
+      --dot-grid: rgba(255, 255, 255, 0.06);
+      --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+      --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.50);
+    }
+  }
+
+  html[data-theme="dark"] {
+    color-scheme: dark;
+    --bg: #0c0c0d;
+    --surface: #131315;
+    --surface-2: #1a1a1d;
+    --surface-subtle: #1f1f23;
+    --surface-hover: #27272c;
+    --border: rgba(255, 255, 255, 0.08);
+    --border-strong: rgba(255, 255, 255, 0.15);
+    --ink: #f4f4f6;
+    --ink-2: #a1a1aa;
+    --ink-3: #7c7c86;
+
+    --accent: #f06a43;
+    --accent-hover: #f5805d;
+    --accent-soft: rgba(240, 106, 67, 0.14);
+    --accent-ink: #ffb39b;
+    --on-accent: #0c0c0d;
+
+    --forest: #34d399;
+    --forest-soft: rgba(52, 211, 153, 0.13);
+    --forest-ink: #a7f3d0;
+
+    --ochre: #fbbf24;
+    --ochre-soft: rgba(251, 191, 36, 0.14);
+    --ochre-ink: #fde68a;
+
+    --crimson: #f87171;
+    --crimson-soft: rgba(248, 113, 113, 0.14);
+    --crimson-ink: #fecaca;
+
+    --steel: #60a5fa;
+    --steel-soft: rgba(96, 165, 250, 0.14);
+    --steel-ink: #bfdbfe;
+
+    --pause: #a1a1aa;
+    --pause-soft: #1f1f23;
+    --pause-ink: #d4d4d8;
+
+    --dot-grid: rgba(255, 255, 255, 0.06);
+    --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.35), 0 1px 0 rgba(255, 255, 255, 0.04) inset;
+    --shadow-md: 0 12px 32px rgba(0, 0, 0, 0.50);
+  }
+
+  html[data-theme="light"] {
+    color-scheme: light;
+  }
+
   * { box-sizing: border-box; }
-  body { margin: 0; background: #0d1117; color: #e6edf3;
-    font: 13px/1.45 "Segoe UI", system-ui, sans-serif; height: 100vh;
-    display: flex; flex-direction: column; overflow: hidden; }
-  header { padding: 10px 16px 8px; border-bottom: 1px solid #21262d;
-    display: flex; align-items: baseline; gap: 14px; flex-wrap: wrap; }
-  header h1 { font-size: 15px; margin: 0; color: #58a6ff; font-weight: 600; }
-  header .meta { color: #8b949e; font-size: 12px; }
-  header .meta b { color: #e6edf3; font-weight: 600; }
-  .badge { padding: 1px 8px; border-radius: 10px; font-size: 11px; font-weight: 600; }
-  .badge.trusted { background: #1f6feb33; color: #58a6ff; }
-  .badge.strict { background: #f8514933; color: #f85149; }
-  #btn-remount { margin-left: auto; background: #161b22; color: #e6edf3;
-    border: 1px solid #30363d; border-radius: 6px; padding: 3px 10px;
-    font: 12px/1.3 "Segoe UI", system-ui, sans-serif; cursor: pointer; }
-  #btn-remount:hover:not(:disabled) { background: #21262d; border-color: #8b949e; }
-  #btn-remount:disabled { opacity: 0.5; cursor: default; }
-  #checks { display: flex; gap: 8px; padding: 8px 16px; border-bottom: 1px solid #21262d;
-    flex-wrap: wrap; }
-  .chip { display: flex; align-items: center; gap: 6px; padding: 3px 10px;
-    border-radius: 12px; font-size: 12px; background: #161b22; border: 1px solid #30363d;
-    cursor: default; }
-  .chip .dot { width: 8px; height: 8px; border-radius: 50%; background: #d29922; }
-  .chip.pass .dot { background: #3fb950; }
-  .chip.fail .dot { background: #f85149; }
-  .chip.info .dot { background: #58a6ff; }
-  .chip.skip .dot { background: #6e7681; }
-  .chip.pass { border-color: #3fb95055; }
-  .chip.fail { border-color: #f8514955; }
-  .chip.info { border-color: #58a6ff55; }
-  .chip.skip { color: #8b949e; }
-  main { flex: 1; display: grid; grid-template-columns: 1fr 460px; min-height: 0; }
-  #appcard { padding: 16px; overflow: auto; display: flex; flex-direction: column; }
-  #appcard .cardlabel { color: #8b949e; font-size: 11px; text-transform: uppercase;
-    letter-spacing: .08em; margin-bottom: 8px; }
-  #frameholder { background: #ffffff; border: 1px solid #30363d; border-radius: 8px;
-    overflow: hidden; flex: 1; min-height: 320px; display: flex; }
-  #frameholder iframe { border: none; width: 100%; flex: 1; background: #fff; }
-  #appmsg { color: #f85149; padding: 12px; font-size: 13px; white-space: pre-wrap; }
-  #logpanel { border-left: 1px solid #21262d; display: flex; flex-direction: column;
-    min-height: 0; background: #0b0e13; }
-  #logheader { padding: 8px 14px; font-size: 11px; text-transform: uppercase;
-    letter-spacing: .08em; color: #8b949e; border-bottom: 1px solid #21262d;
-    display: flex; justify-content: space-between; }
-  #logrows { flex: 1; overflow-y: auto; padding: 6px 0; font-family: Consolas, monospace;
-    font-size: 11.5px; }
-  .row { padding: 3px 14px; border-left: 3px solid transparent; word-break: break-all; }
-  .row:hover { background: #161b22; }
-  .row .ts { color: #6e7681; margin-right: 6px; }
+  html, body { margin: 0; padding: 0; height: 100%; }
+  body {
+    background: var(--bg);
+    color: var(--ink);
+    font: 13.5px/1.45 var(--font-ui);
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+  button, input { font: inherit; color: inherit; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .hidden { display: none !important; }
+
+  /* 46px Top Instrument Bar */
+  .topbar {
+    height: var(--topbar-h);
+    flex-shrink: 0;
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 14px;
+    padding: 0 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    z-index: 30;
+  }
+  .topbar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+  .brand-mark {
+    display: block;
+    width: 16px;
+    height: 16px;
+    color: var(--ink);
+    flex-shrink: 0;
+  }
+  .brand-name {
+    font-size: 14.5px;
+    font-weight: 650;
+    letter-spacing: -0.025em;
+    color: var(--ink);
+    line-height: 1;
+    white-space: nowrap;
+  }
+  .brand-sep {
+    color: var(--border-strong);
+    font-family: var(--font-mono);
+    font-size: 11px;
+  }
+  .brand-sub {
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .brand-ver {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--ink-3);
+    padding: 1px 6px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    white-space: nowrap;
+  }
+  .topbar-ctx {
+    justify-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: 100%;
+    min-width: 0;
+    height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    color: var(--ink-2);
+    overflow: hidden;
+  }
+  .ctx-seg {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 5px;
+    min-width: 0;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .ctx-seg + .ctx-seg {
+    padding-left: 8px;
+    border-left: 1px solid var(--border);
+    flex-shrink: 0;
+  }
+  .ctx-k {
+    font-size: 10px;
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+  }
+  .ctx-v {
+    font-weight: 600;
+    color: var(--ink);
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .topbar-right {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+  }
+
+  .badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    height: 24px;
+    padding: 0 8px;
+    border-radius: var(--radius-sm);
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-weight: 600;
+    white-space: nowrap;
+    border: 1px solid var(--border);
+    background: var(--surface-subtle);
+    color: var(--ink-2);
+  }
+  .badge.trusted {
+    background: var(--steel-soft);
+    color: var(--steel-ink);
+    border-color: transparent;
+  }
+  .badge.strict {
+    background: var(--crimson-soft);
+    color: var(--crimson-ink);
+    border-color: transparent;
+  }
+  .badge.profile {
+    background: var(--accent-soft);
+    color: var(--accent-ink);
+    border-color: transparent;
+  }
+
+  .bar-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    height: 28px;
+    padding: 0 10px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-strong);
+    background: var(--surface);
+    color: var(--ink);
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+    transition: background 0.12s ease, border-color 0.12s ease;
+  }
+  .bar-btn:hover:not(:disabled) {
+    background: var(--surface-subtle);
+    border-color: var(--ink-3);
+  }
+  .bar-btn:disabled {
+    background: var(--surface-subtle);
+    color: var(--ink-3);
+    border-color: var(--border);
+    opacity: 1;
+    cursor: not-allowed;
+  }
+
+  .icon-btn {
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink-2);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 600;
+    flex-shrink: 0;
+    transition: color 0.12s ease, border-color 0.12s ease, background 0.12s ease;
+  }
+  .icon-btn:hover {
+    color: var(--ink);
+    border-color: var(--border-strong);
+    background: var(--surface-subtle);
+  }
+  #icon-sun { display: none; }
+  #icon-moon { display: block; }
+  @media (prefers-color-scheme: dark) {
+    :root:not([data-theme="light"]) #icon-sun { display: block; }
+    :root:not([data-theme="light"]) #icon-moon { display: none; }
+  }
+  html[data-theme="dark"] #icon-sun { display: block; }
+  html[data-theme="dark"] #icon-moon { display: none; }
+
+  /* Hairline Check Ledger Strip */
+  #checks {
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 8px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+    flex-shrink: 0;
+  }
+  .checks-summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding-right: 12px;
+    margin-right: 4px;
+    border-right: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-2);
+    white-space: nowrap;
+  }
+  .checks-summary .sum-pass { color: var(--forest-ink); }
+  .checks-summary .sum-fail { color: var(--crimson-ink); }
+  .chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 9px;
+    border-radius: var(--radius-sm);
+    font-size: 11.5px;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    background: var(--surface-subtle);
+    color: var(--ink-2);
+    border: 1px solid var(--border);
+    cursor: default;
+    white-space: nowrap;
+  }
+  .chip .dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ochre);
+    flex-shrink: 0;
+  }
+  .chip.pass {
+    background: var(--forest-soft);
+    color: var(--forest-ink);
+    border-color: transparent;
+  }
+  .chip.pass .dot { background: var(--forest); }
+  .chip.fail {
+    background: var(--crimson-soft);
+    color: var(--crimson-ink);
+    border-color: transparent;
+  }
+  .chip.fail .dot { background: var(--crimson); }
+  .chip.info {
+    background: var(--steel-soft);
+    color: var(--steel-ink);
+    border-color: transparent;
+  }
+  .chip.info .dot { background: var(--steel); }
+  .chip.skip {
+    background: var(--pause-soft);
+    color: var(--pause-ink);
+    border-color: var(--border);
+  }
+  .chip.skip .dot { background: var(--pause); }
+
+  /* Split-Pane Workbench Body (Shell B) */
+  main {
+    flex: 1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 460px;
+    min-height: 0;
+    overflow: hidden;
+  }
+  #appcard {
+    padding: 14px 16px 16px;
+    overflow: auto;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    background-color: var(--bg);
+    background-image: radial-gradient(circle, var(--dot-grid) 1px, transparent 1px);
+    background-size: 24px 24px;
+  }
+  .stage-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-bottom: 10px;
+  }
+  .sec-title {
+    margin: 0;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .stage-meta {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 10.5px;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  #frameholder {
+    /* Matches hostContext.theme = "light" so transparent MCP Apps stay legible in dark mode */
+    background: #ffffff;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+    flex: 1;
+    min-height: 320px;
+    display: flex;
+  }
+  #frameholder iframe { border: none; width: 100%; flex: 1; background: #ffffff; }
+  #appmsg {
+    width: 100%;
+    padding: 16px;
+    margin: 16px;
+    align-self: flex-start;
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--crimson);
+    border-radius: var(--radius-sm);
+    background: var(--crimson-soft);
+    color: var(--crimson-ink);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+    white-space: pre-wrap;
+  }
+
+  /* Docked Protocol Log Panel */
+  #logpanel {
+    border-left: 1px solid var(--border-strong);
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+    background: var(--surface);
+  }
+  #logheader {
+    padding: 9px 14px;
+    border-bottom: 1px solid var(--border);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-shrink: 0;
+  }
+  #logcount {
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11px;
+    font-weight: 600;
+    color: var(--ink-3);
+    white-space: nowrap;
+  }
+  .log-toolbar {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 14px;
+    border-bottom: 1px solid var(--border);
+    background: var(--surface-subtle);
+    flex-shrink: 0;
+  }
+  .log-filter {
+    flex: 1;
+    min-width: 0;
+    height: 26px;
+    padding: 0 8px;
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--ink);
+    font-family: var(--font-mono);
+    font-size: 11.5px;
+  }
+  .log-filter::placeholder { color: var(--ink-3); }
+  .seg-bar {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--bg);
+    padding: 2px;
+    gap: 1px;
+    flex-shrink: 0;
+  }
+  .seg-opt {
+    border: 1px solid transparent;
+    background: transparent;
+    color: var(--ink-2);
+    padding: 2px 7px;
+    border-radius: 4px;
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 600;
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .seg-opt:hover { color: var(--ink); }
+  .seg-opt.active {
+    background: var(--surface);
+    color: var(--ink);
+    border-color: var(--border-strong);
+  }
+  #logrows {
+    flex: 1;
+    overflow-y: auto;
+    padding: 4px 0;
+    font-family: var(--font-mono);
+    font-variant-numeric: tabular-nums;
+    font-size: 11.5px;
+    line-height: 1.5;
+  }
+  .row {
+    padding: 4px 14px;
+    border-left: 3px solid var(--border-strong);
+    border-bottom: 1px solid var(--border);
+    word-break: break-word;
+    overflow-wrap: anywhere;
+  }
+  .row.is-filtered { display: none; }
+  .row:hover { background: var(--surface-subtle); }
+  .row .ts {
+    color: var(--ink-3);
+    margin-right: 6px;
+    white-space: pre;
+  }
   .row .arrow { font-weight: 700; margin-right: 6px; }
-  .row .kind { color: #6e7681; font-size: 10px; margin-right: 6px; }
-  .row .method { font-weight: 600; }
-  .row .payload { color: #8b949e; }
-  .row.host-app { border-left-color: #58a6ff; } .row.host-app .arrow,
-  .row.host-app .method { color: #58a6ff; }
-  .row.app-host { border-left-color: #3fb950; } .row.app-host .arrow,
-  .row.app-host .method { color: #3fb950; }
-  .row.server { border-left-color: #8b949e55; } .row.server .arrow,
-  .row.server .method { color: #d2a8ff; }
-  .row.event .method { color: #d29922; }
-  .row.error { border-left-color: #f85149; } .row.error .arrow,
-  .row.error .method, .row.error .payload { color: #f85149; }
+  .row .kind {
+    color: var(--ink-3);
+    font-size: 10px;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    margin-right: 6px;
+  }
+  .row .method { font-weight: 600; color: var(--ink); }
+  .row .payload { color: var(--ink-2); }
+  .row.host-app { border-left-color: var(--steel); }
+  .row.host-app .arrow, .row.host-app .method { color: var(--steel-ink); }
+  .row.app-host { border-left-color: var(--forest); }
+  .row.app-host .arrow, .row.app-host .method { color: var(--forest-ink); }
+  .row.server { border-left-color: var(--accent); }
+  .row.server .arrow, .row.server .method { color: var(--accent-ink); }
+  .row.event { border-left-color: var(--ochre); }
+  .row.event .arrow, .row.event .method { color: var(--ochre-ink); }
+  .row.error {
+    border-left-color: var(--crimson);
+    background: var(--crimson-soft);
+  }
+  .row.error .arrow, .row.error .method, .row.error .payload { color: var(--crimson-ink); }
+
+  /* Shortcuts Popover */
+  .shortcuts-popover {
+    position: fixed;
+    right: 14px;
+    top: 52px;
+    width: 268px;
+    background: var(--surface);
+    border: 1px solid var(--border-strong);
+    border-radius: var(--radius);
+    box-shadow: var(--shadow-md);
+    padding: 12px 14px;
+    z-index: 60;
+  }
+  .shortcuts-popover h2 {
+    margin: 0 0 8px;
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--border);
+    font-family: var(--font-mono);
+    font-size: 10.5px;
+    font-weight: 700;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--ink-2);
+  }
+  .shortcut-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 0;
+    font-size: 12px;
+    color: var(--ink-2);
+  }
+  kbd {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    border: 1px solid var(--border-strong);
+    background: var(--surface-subtle);
+    color: var(--ink);
+  }
+
+  @media (max-width: 960px) {
+    html, body { height: auto; overflow: auto; }
+    .topbar { height: auto; grid-template-columns: 1fr auto; padding: 8px 12px; gap: 8px; }
+    .topbar-ctx { grid-column: 1 / -1; order: 3; justify-self: stretch; }
+    main { grid-template-columns: 1fr; overflow: visible; }
+    #logpanel { border-left: 0; border-top: 1px solid var(--border-strong); min-height: 360px; }
+  }
 `;
 
 const CHECK_TITLES: Array<[string, string]> = [
@@ -141,8 +762,74 @@ const PROFILE_CHECK_TITLES: Array<[string, string]> = [
 /** Chip 11 exists only when a tool-name rewrite is active. */
 const AGGREGATOR_CHECK_TITLE: [string, string] = ["aggregator-safe-tool-names", "tool names"];
 
-/** Chip 12 exists only when a profile is active — it probes that profile's CSP. */
+/** Chip 12 exists only when a profile is active; it probes that profile's CSP. */
 const CSP_PROBE_CHECK_TITLE: [string, string] = ["resource-csp-effective", "CSP origins"];
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+const THEME_STORAGE_KEY = "booyaka:theme";
+
+function svgEl(tag: string, attrs: Record<string, string>): SVGElement {
+  const node = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  return node;
+}
+
+function createBrandMark(): SVGElement {
+  const svg = svgEl("svg", {
+    class: "brand-mark",
+    width: "16",
+    height: "16",
+    viewBox: "0 0 16 16",
+    fill: "none",
+    "aria-hidden": "true",
+  });
+  svg.appendChild(svgEl("rect", { x: "0.75", y: "0.75", width: "14.5", height: "14.5", rx: "2", stroke: "currentColor", "stroke-width": "1.25" }));
+  svg.appendChild(svgEl("rect", { x: "3", y: "3", width: "5.5", height: "5.5", rx: "0.75", fill: "var(--accent)" }));
+  svg.appendChild(svgEl("line", { x1: "10.25", y1: "3.5", x2: "13", y2: "3.5", stroke: "currentColor", "stroke-width": "1.25", "stroke-linecap": "square" }));
+  svg.appendChild(svgEl("line", { x1: "10.25", y1: "6.5", x2: "13", y2: "6.5", stroke: "currentColor", "stroke-width": "1.25", "stroke-linecap": "square" }));
+  svg.appendChild(svgEl("line", { x1: "3", y1: "11.5", x2: "13", y2: "11.5", stroke: "currentColor", "stroke-width": "1.25", "stroke-linecap": "square" }));
+  return svg;
+}
+
+function createThemeIcons(): [SVGElement, SVGElement] {
+  const sun = svgEl("svg", { id: "icon-sun", width: "15", height: "15", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" });
+  sun.appendChild(svgEl("circle", { cx: "8", cy: "8", r: "3", stroke: "currentColor", "stroke-width": "1.35" }));
+  sun.appendChild(svgEl("path", { d: "M8 1.75v1.5M8 12.75v1.5M1.75 8h1.5M12.75 8h1.5M3.6 3.6l1.05 1.05M11.35 11.35l1.05 1.05M12.4 3.6l-1.05 1.05M4.65 11.35L3.6 12.4", stroke: "currentColor", "stroke-width": "1.3", "stroke-linecap": "round" }));
+  const moon = svgEl("svg", { id: "icon-moon", width: "15", height: "15", viewBox: "0 0 16 16", fill: "none", "aria-hidden": "true" });
+  moon.appendChild(svgEl("path", { d: "M12.75 9.9A5.25 5.25 0 0 1 6.1 3.25a5.5 5.5 0 1 0 6.65 6.65z", stroke: "currentColor", "stroke-width": "1.35", "stroke-linejoin": "round" }));
+  return [sun, moon];
+}
+
+function systemTheme(): "light" | "dark" {
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+}
+
+function applyStoredTheme(value: string | null): void {
+  const meta = document.querySelector('meta[name="color-scheme"]');
+  if (value === "light" || value === "dark") {
+    document.documentElement.dataset.theme = value;
+    meta?.setAttribute("content", value);
+  } else {
+    delete document.documentElement.dataset.theme;
+    meta?.setAttribute("content", "light dark");
+  }
+}
+
+function toggleTheme(): void {
+  const current =
+    document.documentElement.dataset.theme === "dark" || document.documentElement.dataset.theme === "light"
+      ? document.documentElement.dataset.theme
+      : systemTheme();
+  const next = current === "dark" ? "light" : "dark";
+  const pref = next === systemTheme() ? null : next;
+  try {
+    if (pref) localStorage.setItem(THEME_STORAGE_KEY, pref);
+    else localStorage.removeItem(THEME_STORAGE_KEY);
+  } catch {
+    // storage unavailable; still apply theme for this session
+  }
+  applyStoredTheme(pref);
+}
 
 function el(tag: string, attrs: Record<string, string> = {}, text?: string): HTMLElement {
   const e = document.createElement(tag);
@@ -151,34 +838,109 @@ function el(tag: string, attrs: Record<string, string> = {}, text?: string): HTM
   return e;
 }
 
+let activeDirFilter = "all";
+let activeQuery = "";
+
+function rowMatchesFilter(row: Element): boolean {
+  if (activeDirFilter !== "all" && !row.classList.contains(activeDirFilter)) return false;
+  if (activeQuery && !(row.textContent ?? "").toLowerCase().includes(activeQuery)) return false;
+  return true;
+}
+
+function updateLogCount(): void {
+  const count = document.getElementById("logcount");
+  const rows = document.getElementById("logrows");
+  if (!count || !rows) return;
+  if (activeDirFilter === "all" && !activeQuery) {
+    count.textContent = `${rowCount} messages`;
+    return;
+  }
+  let visible = 0;
+  for (const child of Array.from(rows.children)) {
+    if (!child.classList.contains("is-filtered")) visible++;
+  }
+  count.textContent = `${visible} / ${rowCount} messages`;
+}
+
+function applyLogFilter(): void {
+  const rows = document.getElementById("logrows");
+  if (!rows) return;
+  for (const child of Array.from(rows.children)) {
+    child.classList.toggle("is-filtered", !rowMatchesFilter(child));
+  }
+  updateLogCount();
+}
+
+function updateChecksSummary(total: number, passed = 0, failed = 0, pending = total): void {
+  const summary = document.getElementById("checks-summary");
+  if (!summary) return;
+  summary.replaceChildren();
+  summary.appendChild(el("span", {}, `${total} CHECKS`));
+  if (passed > 0) summary.appendChild(el("span", { class: "sum-pass" }, `${passed} pass`));
+  if (failed > 0) summary.appendChild(el("span", { class: "sum-fail" }, `${failed} fail`));
+  if (pending > 0 && (passed > 0 || failed > 0)) {
+    summary.appendChild(el("span", {}, `${pending} pending`));
+  }
+}
+
 function buildPanel(config: HarnessConfig): void {
   document.head.appendChild(el("style", {}, CSS.trim()) as HTMLStyleElement);
-  document.title = `mcp-app-debug — ${config.toolName}`;
+  document.title = `mcp-app-debug - ${config.toolName}`;
 
-  const header = el("header");
-  header.appendChild(el("h1", {}, "mcp-app-debug"));
-  const meta = el("span", { class: "meta" });
-  meta.innerHTML = `server <b></b> · tool <b></b>`;
-  const bolds = meta.querySelectorAll("b");
-  bolds[0].textContent = `${config.serverName} (${config.serverUrl})`;
-  bolds[1].textContent = config.toolName;
-  header.appendChild(meta);
+  const header = el("header", { class: "topbar" });
+
+  const left = el("div", { class: "topbar-left" });
+  left.appendChild(createBrandMark());
+  left.appendChild(el("span", { class: "brand-name" }, "mcp-app-debug"));
+  left.appendChild(el("span", { class: "brand-sep", "aria-hidden": "true" }, "/"));
+  left.appendChild(el("span", { class: "brand-sub" }, "HOST"));
+  left.appendChild(el("span", { class: "brand-ver" }, `v${__APP_VERSION__}`));
+  header.appendChild(left);
+
+  const ctx = el("div", { class: "topbar-ctx", title: `${config.serverName} (${config.serverUrl}) | tool: ${config.toolName}` });
+  const serverSeg = el("span", { class: "ctx-seg" });
+  serverSeg.appendChild(el("span", { class: "ctx-k" }, "server"));
+  serverSeg.appendChild(el("span", { class: "ctx-v" }, `${config.serverName} (${config.serverUrl})`));
+  const toolSeg = el("span", { class: "ctx-seg" });
+  toolSeg.appendChild(el("span", { class: "ctx-k" }, "tool"));
+  toolSeg.appendChild(el("span", { class: "ctx-v" }, config.toolName));
+  ctx.appendChild(serverSeg);
+  ctx.appendChild(toolSeg);
+  header.appendChild(ctx);
+
+  const right = el("div", { class: "topbar-right" });
   const badge = el("span", { class: `badge ${config.mode}` }, `mode: ${config.mode}`);
   if (config.modeNote) badge.title = config.modeNote;
-  header.appendChild(badge);
+  right.appendChild(badge);
   if (config.profile) {
-    header.appendChild(
-      el("span", { class: "badge trusted" }, `profile: ${config.profile.name}`),
+    right.appendChild(
+      el("span", { class: "badge profile" }, `profile: ${config.profile.name}`),
     );
   }
   if (config.resource.html) {
     const remountBtn = el(
       "button",
-      { id: "btn-remount", type: "button", title: "Unmount and remount instance #1 carrying saved viewState" },
+      { id: "btn-remount", class: "bar-btn", type: "button", title: "Unmount and remount instance #1 carrying saved viewState" },
       "Remount",
     );
-    header.appendChild(remountBtn);
+    right.appendChild(remountBtn);
   }
+  const shortcutsBtn = el(
+    "button",
+    { id: "shortcuts-toggle", class: "icon-btn", type: "button", "aria-label": "Keyboard shortcuts", title: "Keyboard shortcuts (?)" },
+    "?",
+  );
+  right.appendChild(shortcutsBtn);
+  const themeBtn = el(
+    "button",
+    { id: "theme-toggle", class: "icon-btn", type: "button", "aria-label": "Switch light/dark theme", title: "Switch light/dark theme" },
+  );
+  const [sunIcon, moonIcon] = createThemeIcons();
+  themeBtn.appendChild(sunIcon);
+  themeBtn.appendChild(moonIcon);
+  themeBtn.addEventListener("click", toggleTheme);
+  right.appendChild(themeBtn);
+  header.appendChild(right);
   document.body.appendChild(header);
 
   const checks = el("div", { id: "checks" });
@@ -188,28 +950,129 @@ function buildPanel(config: HarnessConfig): void {
     ...(config.aggregatorPrefix ? [AGGREGATOR_CHECK_TITLE] : []),
     ...(config.profile ? [CSP_PROBE_CHECK_TITLE] : []),
   ];
+  checks.appendChild(el("div", { class: "checks-summary", id: "checks-summary" }));
   for (const [id, label] of chipList) {
     const chip = el("div", { class: "chip", id: `chip-${id}`, title: "pending…" });
-    chip.appendChild(el("span", { class: "dot" }));
+    chip.appendChild(el("span", { class: "dot", "aria-hidden": "true" }));
     chip.appendChild(el("span", {}, label));
     checks.appendChild(chip);
   }
   document.body.appendChild(checks);
+  updateChecksSummary(chipList.length);
 
   const main = el("main");
   const card = el("section", { id: "appcard" });
-  card.appendChild(el("div", { class: "cardlabel" }, "MCP App (sandboxed iframe)"));
+  const stageHead = el("div", { class: "stage-head" });
+  stageHead.appendChild(el("h2", { class: "sec-title" }, "01 / Sandbox stage"));
+  stageHead.appendChild(el("span", { class: "stage-meta" }, "ISOLATED IFRAME · LIGHT CONTEXT"));
+  card.appendChild(stageHead);
   card.appendChild(el("div", { id: "frameholder" }));
   main.appendChild(card);
 
   const panel = el("aside", { id: "logpanel" });
   const logHeader = el("div", { id: "logheader" });
-  logHeader.appendChild(el("span", {}, "Protocol log"));
+  logHeader.appendChild(el("h2", { class: "sec-title" }, "02 / Protocol log"));
   logHeader.appendChild(el("span", { id: "logcount" }, "0 messages"));
   panel.appendChild(logHeader);
+
+  const logToolbar = el("div", { class: "log-toolbar" });
+  const filterInput = el("input", {
+    id: "log-filter",
+    class: "log-filter",
+    type: "search",
+    placeholder: "Filter method or payload (/)",
+    "aria-label": "Filter protocol log",
+  }) as HTMLInputElement;
+  filterInput.addEventListener("input", () => {
+    activeQuery = filterInput.value.trim().toLowerCase();
+    applyLogFilter();
+  });
+  logToolbar.appendChild(filterInput);
+
+  const seg = el("div", { class: "seg-bar", role: "group", "aria-label": "Filter direction" });
+  for (const [val, label] of [
+    ["all", "All"],
+    ["host-app", "→"],
+    ["app-host", "←"],
+    ["error", "Err"],
+  ]) {
+    const opt = el(
+      "button",
+      {
+        type: "button",
+        class: val === "all" ? "seg-opt active" : "seg-opt",
+        "data-dir": val,
+        "aria-pressed": val === "all" ? "true" : "false",
+      },
+      label,
+    );
+    opt.addEventListener("click", () => {
+      activeDirFilter = val;
+      for (const b of Array.from(seg.querySelectorAll(".seg-opt"))) {
+        const isActive = b.getAttribute("data-dir") === val;
+        b.classList.toggle("active", isActive);
+        b.setAttribute("aria-pressed", String(isActive));
+      }
+      applyLogFilter();
+    });
+    seg.appendChild(opt);
+  }
+  logToolbar.appendChild(seg);
+  panel.appendChild(logToolbar);
+
   panel.appendChild(el("div", { id: "logrows" }));
   main.appendChild(panel);
   document.body.appendChild(main);
+
+  const popover = el("div", {
+    id: "shortcuts-popover",
+    class: "shortcuts-popover hidden",
+    role: "dialog",
+    "aria-label": "Keyboard shortcuts",
+  });
+  popover.appendChild(el("h2", {}, "Keyboard shortcuts"));
+  for (const [keys, desc] of [
+    ["/", "Focus log filter"],
+    ["?", "Toggle shortcuts"],
+    ["Esc", "Clear filter / close"],
+  ]) {
+    const row = el("div", { class: "shortcut-row" });
+    row.appendChild(el("span", {}, desc));
+    row.appendChild(el("kbd", {}, keys));
+    popover.appendChild(row);
+  }
+  document.body.appendChild(popover);
+
+  shortcutsBtn.addEventListener("click", () => popover.classList.toggle("hidden"));
+  window.addEventListener("storage", (e) => {
+    if (e.key === THEME_STORAGE_KEY) applyStoredTheme(e.newValue);
+  });
+  window.addEventListener("keydown", (e) => {
+    const target = e.target as HTMLElement | null;
+    const typing = target?.tagName === "INPUT" || target?.tagName === "TEXTAREA" || target?.isContentEditable;
+    if (e.key === "Escape") {
+      if (!popover.classList.contains("hidden")) {
+        popover.classList.add("hidden");
+        return;
+      }
+      if (activeQuery || document.activeElement === filterInput) {
+        filterInput.value = "";
+        activeQuery = "";
+        applyLogFilter();
+        filterInput.blur();
+      }
+      return;
+    }
+    if (typing) return;
+    if (e.key === "/") {
+      e.preventDefault();
+      filterInput.focus();
+      filterInput.select();
+    } else if (e.key === "?") {
+      e.preventDefault();
+      popover.classList.toggle("hidden");
+    }
+  });
 }
 
 let rowCount = 0;
@@ -237,13 +1100,13 @@ function appendRow(entry: LogEntry): void {
   row.appendChild(el("span", { class: "kind" }, entry.kind));
   row.appendChild(el("span", { class: "method" }, entry.method ?? (entry.id !== undefined ? `⇦ id ${entry.id}` : "")));
   if (entry.payload) row.appendChild(el("span", { class: "payload" }, ` ${entry.payload}`));
+  if (!rowMatchesFilter(row)) row.classList.add("is-filtered");
   const nearBottom = rows.scrollTop + rows.clientHeight >= rows.scrollHeight - 40;
   rows.appendChild(row);
   rowCount++;
   while (rows.childElementCount > 600) rows.firstElementChild?.remove();
   if (nearBottom) rows.scrollTop = rows.scrollHeight;
-  const count = document.getElementById("logcount");
-  if (count) count.textContent = `${rowCount} messages`;
+  updateLogCount();
 }
 
 /** Append locally AND forward to the Node harness. */
@@ -252,7 +1115,7 @@ function log(entry: LogEntry): void {
   try {
     window.__mcpLog(entry);
   } catch {
-    // binding unavailable (page opened outside harness) — panel still works
+    // binding unavailable (page opened outside harness); panel still works
   }
 }
 
@@ -267,8 +1130,15 @@ window.__setChecks = (checks) => {
     for (const s of ["pass", "fail", "info", "skip"]) {
       chip.classList.toggle(s, status === s);
     }
-    chip.title = `${status.toUpperCase()} — ${c.detail}`;
+    chip.title = `${status.toUpperCase()}: ${c.detail}`;
   }
+  const allChips = Array.from(document.querySelectorAll("#checks .chip"));
+  const passed = allChips.filter((el) => el.classList.contains("pass")).length;
+  const failed = allChips.filter((el) => el.classList.contains("fail")).length;
+  const resolved = allChips.filter((el) =>
+    el.classList.contains("pass") || el.classList.contains("fail") || el.classList.contains("info") || el.classList.contains("skip"),
+  ).length;
+  updateChecksSummary(allChips.length, passed, failed, Math.max(0, allChips.length - resolved));
 };
 
 /* ------------------------------------------------------- logging transport */
@@ -505,7 +1375,7 @@ function resolveInitialDisplayModes(config: HarnessConfig): {
  * The hostContext both bridges hand the app in the ui/initialize result.
  *
  * `toolInfo` is the 2026-01-26 apps spec field an app reads to learn the name
- * the host knows a tool by — the one thing that survives a namespacing
+ * the host knows a tool by; this is the one thing that survives a namespacing
  * aggregator (ext-apps#745, #753). `toolInfo.id` is filled in later: this
  * harness mounts the view from resources/read and only then simulates the
  * model's tools/call, so the request id does not exist yet at handshake time.
@@ -625,7 +1495,7 @@ async function main(): Promise<void> {
     const holder = document.getElementById("frameholder")!;
     holder.appendChild(
       el("div", { id: "appmsg" },
-        `UI resource could not be loaded — nothing to render.\n${config.resource.error ?? ""}` +
+        `UI resource could not be loaded: nothing to render.\n${config.resource.error ?? ""}` +
         `\n\nThis is exactly what a client shows: nothing. See the checks above for why.`),
     );
     log({ ts: now(), dir: "error", kind: "event", method: "resource-missing", payload: config.resource.error });
@@ -653,7 +1523,7 @@ async function main(): Promise<void> {
       viewStateByInstance.get(instance) ?? null,
     );
 
-  // strict mode: no optional handlers registered, capabilities {} — app
+  // strict mode: no optional handlers registered, capabilities {}. App
   // requests beyond ping/ui/initialize get JSON-RPC errors, as with a
   // maximally restrictive host.
   const capabilities =
@@ -981,7 +1851,7 @@ async function deliverInitialToolCall(
   }
 }
 
-/** Manual proxy handlers — the Node side holds the real MCP client. */
+/** Manual proxy handlers; the Node side holds the real MCP client. */
 function registerProxyHandlers(bridge: AppBridge, ctx: InstanceRuntimeContext): void {
   const tagMeta = () => ({
     ...(ctx.instance !== 1 ? { instance: ctx.instance } : {}),
@@ -992,7 +1862,7 @@ function registerProxyHandlers(bridge: AppBridge, ctx: InstanceRuntimeContext): 
     const rejection = (result as { __mcpAppDebugRpcError?: { code: number; message: string } })
       ?.__mcpAppDebugRpcError;
     // A namespacing aggregator answers an unowned name with a JSON-RPC error,
-    // not a result — Protocol turns a thrown `code` into exactly that frame.
+    // not a result; Protocol turns a thrown `code` into exactly that frame.
     if (rejection) throw Object.assign(new Error(rejection.message), { code: rejection.code });
     return result;
   };
@@ -1096,13 +1966,13 @@ async function runProfileExtras(
     });
     if (profile.redeliversToolResult) {
       if (!isEscaped1()) {
-        // Real hosts deliver error results too — check 8 judges isError itself.
+        // Real hosts deliver error results too; check 8 judges isError itself.
         await bridge.sendToolResult(plantNonce(result2, profile.instanceNonces[0]));
       }
     } else {
       log({
         ts: now(), dir: "event", kind: "event", method: "second-tool-result-withheld",
-        payload: `profile ${profile.name}: redeliversToolResult=false — tool-result #2 not delivered (ext-apps#750 symptom 1)`,
+        payload: `profile ${profile.name}: redeliversToolResult=false, tool-result #2 not delivered (ext-apps#750 symptom 1)`,
         marker: "second-tool-result-withheld",
       });
     }
@@ -1123,7 +1993,7 @@ async function mountSecondInstance(
 ): Promise<void> {
   const profile = config.profile!;
 
-  // Fresh resources/read — a singleton ui:// resource surfaces here.
+  // Fresh resources/read: a singleton ui:// resource surfaces here.
   let html2: string | null = null;
   let readError: string | undefined;
   try {

@@ -1,5 +1,5 @@
 /**
- * Sandbox proxy — port of the official ext-apps basic-host sandbox
+ * Sandbox proxy: port of the official ext-apps basic-host sandbox
  * (examples/basic-host/src/sandbox.ts) with one addition: CSP violations
  * (from both the proxy document and the inner app document) are relayed to
  * the host page as `__mcpAppDebug` messages for check (b).
@@ -138,7 +138,7 @@ function hookHistory(win: Window | null | undefined, myEpoch: number, basePathSe
   try {
     wrapHistory((win as Window & { History?: { prototype: History } })?.History?.prototype);
   } catch {
-    // Non-writable History.prototype on locked realms — instance hook still active
+    // Non-writable History.prototype on locked realms; instance hook still active
   }
 }
 
@@ -174,7 +174,7 @@ document.body.appendChild(inner);
 
 /**
  * A frame's sandbox flags are fixed when its browsing context is created, so
- * setAttribute() on the live iframe would be silently ignored — the document
+ * setAttribute() on the live iframe would be silently ignored, so the document
  * has to be replaced. Only called when the host actually overrides the tokens.
  */
 function recreateInnerWithSandbox(sandbox: string): void {
@@ -216,7 +216,7 @@ window.addEventListener("message", (event: MessageEvent) => {
         if (onInnerLoad) inner.removeEventListener("load", onInnerLoad);
 
         // document.write (not srcdoc) so the inner doc inherits this page's
-        // origin and header-delivered CSP — same as the official sandbox.
+        // origin and header-delivered CSP, same as the official sandbox.
         const doc = inner.contentDocument ?? inner.contentWindow?.document;
         if (doc) {
           doc.open();
