@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.12.1 (2027-01-02)
+
+### Changed
+
+- **Booyaka v3 theme across host UI, probe app, and sandbox shell.** Restyled `src/web/host-page.ts` with Pure Paper Light / Crisp Obsidian Dark tokens and Signal Terracotta accents, a 46px top instrument bar, inline hairline check ledger strip, dot-grid sandbox stage, and docked protocol log with direction/text filtering and keyboard shortcuts (`/`, `?`, `Esc`), with zero CDN dependencies. Updated `src/app/probe.html` with matching tokens and tone-aware status/observation styling, plus theme pre-paint bootstrap in `src/web/host-page.html` and viewport/overflow hygiene in `src/web/sandbox.html`.
+
+### Fixed
+
+- Kept missing-resource error text readable in dark mode by adding `.has-error` on `#frameholder` (`src/web/host-page.ts`).
+- Added accessible labels and tooltips to direction filter buttons, `aria-expanded`/`aria-controls`/outside-click dismissal/`SELECT` typing guard to the keyboard shortcuts popover, and `info`/`skip` counts to the check ledger summary.
+- Replaced remaining em dashes across touched UI/TS comments and strings.
+
 ## 0.12.0 (2027-01-01)
 
 ### Added
